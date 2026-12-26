@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#111a20" />
+  <title>مَدَار | قيادة حرة</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <main id="game"><canvas id="world"></canvas>
+    <div class="vignette"></div>
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="مدار"><span class="brand-mark"><i></i><i></i><i></i></span><span class="brand-name">مَدَار<span class="brand-sub">DRIVE YOUR OWN LINE</span></span></a>
+      <div class="location"><span class="live-dot"></span><span>طريق الساحل الغربي</span><b>•</b><span class="muted">جزيرة السكون</span></div>
+      <div class="top-actions"><span class="weather"><span class="sun-icon">◉</span> 24° <small>غائم جزئياً</small></span><button id="soundBtn" class="icon-button" aria-label="الصوت">♫</button><button id="pauseBtn" class="icon-button" aria-label="إيقاف مؤقت">Ⅱ</button></div>
+    </header>
+    <section class="mission"><span class="eyebrow">استكشف على راحتك <i></i></span><h1>الطريق <em>لك.</em></h1><p>لا وجهة، لا توقيت. فقط أنت والطريق المفتوح.</p><div class="mission-meta"><span>⌖ &nbsp; ١٢.٨ كم من الساحل</span><span class="meta-line"></span><span>وقت مثالي للقيادة</span></div></section>
+    <div class="road-label"><span class="route-icon">↗</span><span><b>الساحل الغربي</b><small>طريق بانورامي · ١٨ كم</small></span></div>
+    <div class="speed-panel"><div class="speed-top"><span>السرعة</span><span class="gear">D</span></div><div class="speed-read"><strong id="speed">000</strong><span>كم/س</span></div><div class="speed-track"><i id="speedBar"></i></div><div class="speed-bottom"><span>SPORT</span><span id="driveState">جاهز للانطلاق</span></div></div>
+    <div class="minimap"><canvas id="map" width="220" height="220"></canvas><div class="map-caption"><span class="map-dot"></span><span>أنت هنا</span><span class="map-scale">N ↑</span></div></div>
+    <div class="vehicle-info"><span class="vehicle-swatch"></span><span><b>GT—R</b><small>كوبيه رياضية · 2025</small></span><button id="colorBtn" title="تغيير لون السيارة">⌄</button></div>
+    <div class="controls-hint"><span class="key">W</span><span class="key">A</span><span class="key">S</span><span class="key">D</span><span>للقيادة</span><span class="hint-divider"></span><span class="key wide">SPACE</span><span>انجراف</span><span class="hint-divider"></span><span class="key">C</span><span>الكاميرا</span></div>
+    <div class="mobile-controls"><button id="touchLeft" aria-label="يسار">‹</button><button id="touchBrake" aria-label="فرامل">▾</button><button id="touchRight" aria-label="يمين">›</button><button id="touchGas" aria-label="تسارع">↑</button></div>
+    <div class="toast" id="toast">استمتع بالطريق، لا يوجد أحد غيرك هنا.</div>
+    <div class="pause-screen" id="pauseScreen"><div class="pause-card"><span class="pause-kicker">مَدَار · DRIVE</span><h2>خذ وقتك.</h2><p>هذا العالم لك وحدك.</p><button id="resumeBtn">تابع القيادة <span>←</span></button><small>WASD للقيادة &nbsp; · &nbsp; C لتغيير زاوية الرؤية</small></div></div>
+  </main>
+  <script type="importmap">
+    {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+  </script>
+  <script type="module" src="./game.js"></script>
+</body>
+</html>
