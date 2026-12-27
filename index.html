@@ -24,7 +24,10 @@
     <div class="minimap"><canvas id="map" width="220" height="220"></canvas><div class="map-caption"><span class="map-dot"></span><span>أنت هنا</span><span class="map-scale">N ↑</span></div></div>
     <div class="vehicle-info"><span class="vehicle-swatch"></span><span><b>GT—R</b><small>كوبيه رياضية · 2025</small></span><button id="colorBtn" title="تغيير لون السيارة">⌄</button></div>
     <div class="controls-hint"><span class="key">W</span><span class="key">A</span><span class="key">S</span><span class="key">D</span><span>للقيادة</span><span class="hint-divider"></span><span class="key wide">SPACE</span><span>انجراف</span><span class="hint-divider"></span><span class="key">C</span><span>الكاميرا</span></div>
-    <div class="mobile-controls"><button id="touchLeft" aria-label="يسار">‹</button><button id="touchBrake" aria-label="فرامل">▾</button><button id="touchRight" aria-label="يمين">›</button><button id="touchGas" aria-label="تسارع">↑</button></div>
+    <div class="mobile-controls" aria-label="أدوات قيادة الهاتف">
+      <div class="touch-cluster steering-cluster"><span class="touch-caption">STEERING</span><div class="steering-pad"><button id="touchLeft" aria-label="انعطف يساراً">↶</button><button id="touchRight" aria-label="انعطف يميناً">↷</button></div></div>
+      <div class="touch-cluster action-cluster"><button id="touchDrift" class="touch-drift" aria-label="انجراف"><b>DRIFT</b><small>اضغط مطولاً</small></button><button id="touchBrake" class="touch-brake" aria-label="فرامل"><b>BRAKE</b><small>فرامل</small></button><button id="touchGas" class="touch-gas" aria-label="تسارع"><b>GAS</b><span>↑</span></button></div>
+    </div>
     <div class="toast" id="toast">استمتع بالطريق، لا يوجد أحد غيرك هنا.</div>
     <div class="pause-screen" id="pauseScreen"><div class="pause-card"><span class="pause-kicker">مَدَار · DRIVE</span><h2>خذ وقتك.</h2><p>هذا العالم لك وحدك.</p><button id="resumeBtn">تابع القيادة <span>←</span></button><small>WASD للقيادة &nbsp; · &nbsp; C لتغيير زاوية الرؤية</small></div></div>
   </main>
