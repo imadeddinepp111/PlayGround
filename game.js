@@ -80,6 +80,31 @@ const rockGeo=new THREE.DodecahedronGeometry(1,0),rockMat=new THREE.MeshStandard
 const rocks=new THREE.InstancedMesh(rockGeo,rockMat,125);rocks.castShadow=true;rocks.receiveShadow=true;let rockCount=0;
 for(let i=0;i<125;i++){const a=rand()*Math.PI*2,r=.77+rand()*.2,x=Math.cos(a)*islandRx*r,z=Math.sin(a)*islandRz*r;if(Math.hypot(x,z)<25)continue;const y=terrainHeight(x,z);if(y<seaLevel+.3)continue;dummy.position.set(x,y+.25,z);dummy.rotation.set(rand(),rand()*Math.PI,rand());dummy.scale.set(.7+rand()*2,.4+rand()*1.2,.7+rand()*1.6);dummy.updateMatrix();rocks.setMatrixAt(rockCount++,dummy.matrix);}rocks.count=rockCount;scene.add(rocks);
 
+// A quiet coastal village: varied low-rise buildings, tiled roofs and broad glass windows.
+const buildingColors=[0xd4c8ad,0xc8b79c,0xe0d9c7,0xbba88f,0xd1c2a8];
+const wallMats=buildingColors.map(color=>new THREE.MeshStandardMaterial({color,roughness:.88}));
+const roofMats=[0x86594a,0x9b6a51,0x756d5e].map(color=>new THREE.MeshStandardMaterial({color,roughness:.92}));
+const windowMat=new THREE.MeshStandardMaterial({color:0x3c5960,roughness:.28,metalness:.18,emissive:0x152328,emissiveIntensity:.12});
+const trimMat=new THREE.MeshStandardMaterial({color:0xeee4d0,roughness:.85});
+let buildingCount=0,attempts=0;
+while(buildingCount<30 && attempts<1200){
+ attempts++;const x=(rand()-.5)*islandRx*1.35,z=(rand()-.5)*islandRz*1.35;
+ if((x/islandRx)**2+(z/islandRz)**2>.57)continue;
+ let roadDist=999;for(let q=0;q<=36;q++){const p=route.getPointAt(q/36);roadDist=Math.min(roadDist,Math.hypot(x-p.x,z-p.z));}
+ if(roadDist<18)continue;const y=terrainHeight(x,z);if(y<seaLevel+1.1)continue;
+ const w=5+rand()*5,d=5+rand()*6,floors=1+Math.floor(rand()*3),h=floors*(2.5+rand()*.28),g=new THREE.Group();
+ g.position.set(x,y,z);g.rotation.y=rand()*Math.PI*2;
+ const wall=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),wallMats[Math.floor(rand()*wallMats.length)]);wall.position.y=h/2+.18;wall.castShadow=true;wall.receiveShadow=true;g.add(wall);
+ const roof=new THREE.Mesh(new THREE.BoxGeometry(w+.5,.28,d+.5),roofMats[Math.floor(rand()*roofMats.length)]);roof.position.y=h+.34;roof.castShadow=true;g.add(roof);
+ const foundation=new THREE.Mesh(new THREE.BoxGeometry(w+.35,.35,d+.35),trimMat);foundation.position.y=.2;foundation.receiveShadow=true;g.add(foundation);
+ for(let floor=0;floor<floors;floor++)for(const side of [-1,1]){
+  const win=new THREE.Mesh(new THREE.BoxGeometry(1.05,1.05,.09),windowMat);win.position.set(side*w*.24,1.15+floor*2.5,d/2+.055);g.add(win);
+  const sideWin=new THREE.Mesh(new THREE.BoxGeometry(.09,1.05,1.05),windowMat);sideWin.position.set(w/2+.055,1.15+floor*2.5,side*d*.24);g.add(sideWin);
+ }
+ const door=new THREE.Mesh(new THREE.BoxGeometry(.82,1.75,.11),trimMat);door.position.set(0,1.08,d/2+.07);g.add(door);
+ scene.add(g);buildingCount++;
+}
+
 const car=new THREE.Group();scene.add(car);
 const chassis=new THREE.Group();car.add(chassis);
 const paintOptions=[{name:'رمادي لؤلؤي',hex:0xc5c9c5},{name:'أزرق ليلي',hex:0x23475a},{name:'أحمر عميق',hex:0x8f302b},{name:'عاجي',hex:0xd5cbb5}];let paintIndex=0;
@@ -93,6 +118,9 @@ const cabin=new THREE.Mesh(new THREE.BoxGeometry(1.48,.69,1.8),glassMat);cabin.p
 box(chassis,1.34,.12,.92,paintMat,0,1.64,.03);
 for(const side of [-1,1]){const pillar=new THREE.Mesh(new THREE.BoxGeometry(.08,.64,.1),paintMat);pillar.position.set(side*.7,1.31,.02);pillar.rotation.x=-.08;chassis.add(pillar);box(chassis,.25,.16,.33,paintMat,side*.98,1.18,-.56);}
 box(chassis,1.9,.21,.15,darkMat,0,.56,-2.08);box(chassis,1.9,.21,.15,darkMat,0,.56,2.08);box(chassis,.62,.09,.05,chromeMat,0,.65,-2.17);box(chassis,.54,.08,.05,chromeMat,0,.65,2.17);
+box(chassis,.92,.28,.035,darkMat,0,.79,-2.17);box(chassis,1.72,.09,.16,darkMat,0,.48,-2.1);
+for(const side of [-1,1]){const mirror=new THREE.Mesh(new THREE.SphereGeometry(.15,10,8),paintMat);mirror.scale.set(1,.62,.85);mirror.position.set(side*1.04,1.28,-.48);mirror.castShadow=true;chassis.add(mirror);}
+for(const z of [-.65,.62])for(const side of [-1,1])box(chassis,.018,.018,.72,chromeMat,side*.965,.7,z);
 for(const side of [-1,1]){box(chassis,.42,.14,.08,headMat,side*.62,.92,-2.14);box(chassis,.48,.13,.08,tailMat,side*.62,.92,2.14);box(chassis,.12,.26,3.05,darkMat,side*.94,.63,0);}
 box(chassis,1.7,.1,.25,darkMat,0,1.22,1.81);
 const wheelGroups=[];
@@ -100,7 +128,7 @@ for(const x of [-.99,.99])for(const z of [-1.36,1.35]){const pivot=new THREE.Gro
 car.position.set(15,terrainHeight(15,174)+.14,174);
 let yaw=0,velocity=new THREE.Vector3(),drift=false;
 
-const keys=Object.create(null), touch={left:false,right:false,gas:false,brake:false};
+const keys=Object.create(null), touch={left:false,right:false,gas:false,brake:false,drift:false};
 let paused=false,cameraMode=0,audioCtx=null,engineOsc=null,engineGain=null,soundOn=false;
 const speedEl=document.querySelector('#speed'),speedBar=document.querySelector('#speedBar'),driveState=document.querySelector('#driveState');
 const pauseScreen=document.querySelector('#pauseScreen'),toast=document.querySelector('#toast');
@@ -112,7 +140,7 @@ document.querySelector('#pauseBtn').addEventListener('click',()=>togglePause());
 document.querySelector('#resumeBtn').addEventListener('click',()=>togglePause(false));
 document.querySelector('#colorBtn').addEventListener('click',()=>{paintIndex=(paintIndex+1)%paintOptions.length;paintMat.color.setHex(paintOptions[paintIndex].hex);document.querySelector('.vehicle-swatch').style.background=`#${paintOptions[paintIndex].hex.toString(16)}`;showToast(`لون السيارة: ${paintOptions[paintIndex].name}`);});
 function bindTouch(id,field){const el=document.querySelector(id);if(!el)return;const down=e=>{e.preventDefault();touch[field]=true;el.setPointerCapture?.(e.pointerId);};const up=e=>{e.preventDefault();touch[field]=false;};el.addEventListener('pointerdown',down);el.addEventListener('pointerup',up);el.addEventListener('pointercancel',up);el.addEventListener('lostpointercapture',up);}
-bindTouch('#touchLeft','left');bindTouch('#touchRight','right');bindTouch('#touchGas','gas');bindTouch('#touchBrake','brake');
+bindTouch('#touchLeft','left');bindTouch('#touchRight','right');bindTouch('#touchGas','gas');bindTouch('#touchBrake','brake');bindTouch('#touchDrift','drift');
 function initAudio(){if(audioCtx)return;audioCtx=new AudioContext();engineOsc=audioCtx.createOscillator();const filter=audioCtx.createBiquadFilter();engineGain=audioCtx.createGain();engineOsc.type='sawtooth';filter.type='lowpass';filter.frequency.value=260;engineGain.gain.value=0;engineOsc.connect(filter);filter.connect(engineGain);engineGain.connect(audioCtx.destination);engineOsc.start();}
 document.querySelector('#soundBtn').addEventListener('click',async()=>{initAudio();await audioCtx.resume();soundOn=!soundOn;engineGain.gain.setTargetAtTime(soundOn?.032:0,audioCtx.currentTime,.12);document.querySelector('#soundBtn').style.background=soundOn?'rgba(212,193,157,.38)':'';showToast(soundOn?'الصوت يعمل':'الصوت مكتوم');});
 
@@ -131,7 +159,7 @@ let elapsed=0,lastMap=0;
 function update(dt){
  const throttle=(keys.w||keys.arrowup||touch.gas?1:0)-(keys.s||keys.arrowdown||touch.brake?1:0);
  const steerInput=(keys.d||keys.arrowright||touch.right?1:0)-(keys.a||keys.arrowleft||touch.left?1:0);
- drift=!!(keys[' ']||keys.shift);
+ drift=!!(keys[' ']||keys.shift||touch.drift);
  forward.set(Math.sin(yaw),0,-Math.cos(yaw));right.set(Math.cos(yaw),0,Math.sin(yaw));
  let forwardSpeed=velocity.dot(forward);
  if(throttle>0){velocity.addScaledVector(forward,24*throttle*dt);}else if(throttle<0){const braking=Math.sign(forwardSpeed)===1?34:19;velocity.addScaledVector(forward,braking*throttle*dt);}
