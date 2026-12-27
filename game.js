@@ -19,18 +19,19 @@ const camera=new THREE.PerspectiveCamera(56,innerWidth/innerHeight,.1,1400);
 const clock=new THREE.Clock();
 const clamp=THREE.MathUtils.clamp;
 
-const hemi=new THREE.HemisphereLight(0xdde9ea,0x505549,1.55);scene.add(hemi);
-const ambient=new THREE.AmbientLight(0xffffff,.22);scene.add(ambient);
-const sunLight=new THREE.DirectionalLight(0xffe4bd,3.15);sunLight.position.set(-150,220,125);sunLight.castShadow=true;
-sunLight.shadow.mapSize.set(2048,2048);sunLight.shadow.camera.left=-250;sunLight.shadow.camera.right=250;sunLight.shadow.camera.top=250;sunLight.shadow.camera.bottom=-250;sunLight.shadow.camera.near=1;sunLight.shadow.camera.far=600;sunLight.shadow.bias=-.00025;sunLight.shadow.normalBias=.035;sunLight.shadow.radius=3;scene.add(sunLight);scene.add(sunLight.target);
+const hemi=new THREE.HemisphereLight(0xbbe3f0,0x5b5040,1.7);scene.add(hemi);
+const ambient=new THREE.AmbientLight(0xffffff,.16);scene.add(ambient);
+const sunLight=new THREE.DirectionalLight(0xfff1d6,5.4);sunLight.position.set(-170,270,150);sunLight.castShadow=true;
+sunLight.shadow.mapSize.set(2048,2048);sunLight.shadow.camera.left=-260;sunLight.shadow.camera.right=260;sunLight.shadow.camera.top=260;sunLight.shadow.camera.bottom=-260;sunLight.shadow.camera.near=1;sunLight.shadow.camera.far=640;sunLight.shadow.bias=-.0002;sunLight.shadow.normalBias=.04;sunLight.shadow.radius=4;scene.add(sunLight);scene.add(sunLight.target);
+const fillLight=new THREE.DirectionalLight(0xcfe6f3,1.05);fillLight.position.set(140,120,-100);fillLight.castShadow=false;scene.add(fillLight);
 
 const sky=new Sky();sky.scale.setScalar(10000);scene.add(sky);
-sky.material.uniforms.turbidity.value=8;
-sky.material.uniforms.rayleigh.value=1.8;
-sky.material.uniforms.mieCoefficient.value=.004;
-sky.material.uniforms.mieDirectionalG.value=.78;
-const sunDirection=new THREE.Vector3(-.48,.56,-.67).normalize();sky.material.uniforms.sunPosition.value.copy(sunDirection);
-const sunDisc=new THREE.Mesh(new THREE.SphereGeometry(8,24,16),new THREE.MeshBasicMaterial({color:0xffe4bd}));sunDisc.position.copy(sunDirection).multiplyScalar(470);scene.add(sunDisc);
+sky.material.uniforms.turbidity.value=2.2;
+sky.material.uniforms.rayleigh.value=2.6;
+sky.material.uniforms.mieCoefficient.value=.0032;
+sky.material.uniforms.mieDirectionalG.value=.84;
+const sunDirection=new THREE.Vector3(-.5,.7,-.65).normalize();sky.material.uniforms.sunPosition.value.copy(sunDirection);
+const sunDisc=new THREE.Mesh(new THREE.SphereGeometry(10,32,20),new THREE.MeshBasicMaterial({color:0xfff1d6}));sunDisc.position.copy(sunDirection).multiplyScalar(470);scene.add(sunDisc);
 
 const islandRx=310,islandRz=265,seaLevel=-1.15;
 function terrainHeight(x,z){
@@ -42,11 +43,14 @@ function terrainHeight(x,z){
 }
 function seeded(seed){return()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296;};}
 const rand=seeded(70319);
+function snoise(x,z){return Math.sin(x*127.1+z*311.7+78.233)*43758.5453%1;}
+function fbm(x,z,oct){let v=0,a=.55,f=1;for(let i=0;i<oct;i++){v+=a*snoise(x*f,z*f);a*=.52;f*=2.15;}return v;}
 const terrainGeo=new THREE.PlaneGeometry(islandRx*2.15,islandRz*2.15,180,160);terrainGeo.rotateX(-Math.PI/2);
-const pos=terrainGeo.attributes.position;
-for(let i=0;i<pos.count;i++){const x=pos.getX(i),z=pos.getZ(i);pos.setY(i,terrainHeight(x,z));}
+const pos=terrainGeo.attributes.position;const col=new Float32Array(pos.count*3);
+for(let i=0;i<pos.count;i++){const x=pos.getX(i),z=pos.getZ(i);const base=terrainHeight(x,z);const detail=fbm(x*.11,z*.11,4)*.24;pos.setY(i,base+detail);const c=new THREE.Color();const t=clamp((base-seaLevel)/7,0,1);if(t<.36)c.setHex(0xe8d8b0).lerp(new THREE.Color(0x9aa080),t/.36);else if(t<.72)c.setHex(0x8aa06a).lerp(new THREE.Color(0x6b7050),(t-.36)/.36);else c.setHex(0x8e8872).lerp(new THREE.Color(0x726e5f),(t-.72)/.28);col[i*3]=c.r;col[i*3+1]=c.g;col[i*3+2]=c.b;}
+terrainGeo.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
 terrainGeo.computeVertexNormals();
-const terrainMat=new THREE.MeshStandardMaterial({color:0x777c68,roughness:.96,metalness:0});
+const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,roughness:.92,metalness:0,vertexColors:true});
 const terrain=new THREE.Mesh(terrainGeo,terrainMat);terrain.receiveShadow=true;terrain.name='island terrain';scene.add(terrain);
 
 const roadPts=[new THREE.Vector3(15,0,174),new THREE.Vector3(50,0,139),new THREE.Vector3(87,0,83),new THREE.Vector3(119,0,16),new THREE.Vector3(113,0,-53),new THREE.Vector3(76,0,-122),new THREE.Vector3(17,0,-179),new THREE.Vector3(-55,0,-197),new THREE.Vector3(-127,0,-163),new THREE.Vector3(-177,0,-98),new THREE.Vector3(-190,0,-20),new THREE.Vector3(-165,0,63),new THREE.Vector3(-112,0,133),new THREE.Vector3(-42,0,183),new THREE.Vector3(15,0,174)];
@@ -112,6 +116,16 @@ const paintMat=new THREE.MeshPhysicalMaterial({color:paintOptions[paintIndex].he
 const darkMat=new THREE.MeshStandardMaterial({color:0x111719,metalness:.48,roughness:.36});const glassMat=new THREE.MeshPhysicalMaterial({color:0x26383e,metalness:.28,roughness:.12,transparent:true,opacity:.88,clearcoat:1});
 const chromeMat=new THREE.MeshStandardMaterial({color:0xb3b7b2,metalness:.86,roughness:.22});
 const headMat=new THREE.MeshStandardMaterial({color:0xdbe9de,emissive:0xc6eadb,emissiveIntensity:.8,roughness:.18});const tailMat=new THREE.MeshStandardMaterial({color:0xa42f27,emissive:0x72140f,emissiveIntensity:.45});
+
+// بيئة انعكاسية مستمدة من السماء للأسطح العاكسة (الطلاء، الكروم، الزجاج)
+const pmrem=new THREE.PMREMGenerator(renderer);
+const envMap=pmrem.fromScene(scene).texture;
+scene.environment=envMap;scene.environmentIntensity=1.35;
+paintMat.envMap=envMap;paintMat.envMapIntensity=1.25;
+chromeMat.envMap=envMap;chromeMat.envMapIntensity=1.6;
+glassMat.envMap=envMap;glassMat.envMapIntensity=1.1;
+windowMat.envMap=envMap;windowMat.envMapIntensity=1.05;
+
 function box(parent,w,h,d,material,x,y,z){const mesh=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),material);mesh.position.set(x,y,z);mesh.castShadow=true;mesh.receiveShadow=true;parent.add(mesh);return mesh;}
 box(chassis,1.92,.53,4.2,paintMat,0,.63,0);box(chassis,1.78,.44,1.38,paintMat,0,.94,-1.18);box(chassis,1.78,.39,1.05,paintMat,0,.93,1.48);
 const cabin=new THREE.Mesh(new THREE.BoxGeometry(1.48,.69,1.8),glassMat);cabin.position.set(0,1.26,.02);cabin.castShadow=true;chassis.add(cabin);
