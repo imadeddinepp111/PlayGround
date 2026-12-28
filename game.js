@@ -129,7 +129,11 @@ function terrainHeight(x,z){
  const edge=clamp((1-r)/.12,0,1);const smooth=edge*edge*(3-2*edge);
  const hills=5.5*Math.exp(-((x+72)**2/17500+(z+26)**2/23000))+3.1*Math.exp(-((x-118)**2/16000+(z-82)**2/24000))+2.4*Math.exp(-((x+155)**2/12500+(z-82)**2/19000))+4.2*Math.exp(-((x-298)**2/21000+(z+185)**2/26000))+3.6*Math.exp(-((x+290)**2/19000+(z-80)**2/24000));
  const rolling=1.15*Math.sin(x*.021+z*.008)*Math.cos(z*.017-x*.006)+.65*Math.sin(x*.043+z*.026);
- return -6.2+smooth*(seaLevel+6.2+.4+hills+rolling);
+ // Soft floor on the inland profile keeps valleys above sea level, so the ocean plane never shows
+ // through the island as dark ponds. The outer sea bed (smooth → 0) is untouched.
+ const base=-.75+hills+rolling,floor=seaLevel+.3,d=base-floor;
+ const inland=floor+(d>18?d:Math.log1p(Math.exp(d)));
+ return -6.2+smooth*(inland+6.2);
 }
 
 // A winding river: enters from the northern sea, skirts downtown's western edge and exits to the southern sea.
@@ -224,6 +228,15 @@ function makeWaterNormalTexture(){
 const COL_BED=new THREE.Color(0x4c5a4a),COL_WET=new THREE.Color(0xc8b186),COL_SAND=new THREE.Color(0xe0cc9c),
  COL_GRASS_A=new THREE.Color(0x93a854),COL_GRASS_B=new THREE.Color(0x4c7138),COL_GRASS_C=new THREE.Color(0xa7a35f),
  COL_ROCK_A=new THREE.Color(0x9a927c),COL_ROCK_B=new THREE.Color(0x716c5e),COL_PEBBLE=new THREE.Color(0xa89776),COL_T=new THREE.Color(),COL_T2=new THREE.Color();
+// Warm beach sand is baked over the green ground detail texture, so its vertex colour is lifted above white.
+const COL_BEACH_DRY=new THREE.Color().setRGB(2.9,1.95,1.22),COL_BEACH_WET=new THREE.Color().setRGB(1.5,1.06,.72);
+// Shared by terrain colouring and surface physics so the sand you see is the sand the tyres feel.
+function beachAmount(x,z,h){
+ const r=Math.sqrt((x/islandRx)**2+(z/islandRz)**2);
+ const outer=smoothstep(.70,.82,r);
+ if(outer<=0)return 0;
+ return outer*(1-smoothstep(seaLevel+1.25,seaLevel+2.45,h));
+}
 const groundDetailTex=makeGroundDetailTexture();groundDetailTex.repeat.set(240,206);
 const terrainGeo=new THREE.PlaneGeometry(islandRx*2.15,islandRz*2.15,260,230);terrainGeo.rotateX(-Math.PI/2);
 {
@@ -249,6 +262,12 @@ const terrainGeo=new THREE.PlaneGeometry(islandRx*2.15,islandRz*2.15,260,230);te
    const ri=riverInfo(x,z),bankT=1-clamp((ri.d-ri.half)/ri.bank,0,1);
    if(bankT>0)c.lerp(COL_PEBBLE,clamp(bankT*bankT*1.15,0,1)*.52);
    if(dm>.02)c.lerp(COL_GRASS_A,dm*.30);
+   const beach=beachAmount(x,z,bh);
+   if(beach>0){
+    const wet=1-smoothstep(seaLevel+.15,seaLevel+.85,bh);
+    COL_T2.copy(COL_BEACH_DRY).lerp(COL_BEACH_WET,wet);
+    c.lerp(COL_T2,clamp(beach*1.08,0,1));
+   }
   }
   c.multiplyScalar(.9+.18*snoise(x*2.7,z*3.1));
   col[i*3]=c.r;col[i*3+1]=c.g;col[i*3+2]=c.b;
@@ -575,7 +594,7 @@ let villageCount=0;
   if(roadDist(x,z)<18)continue;
   const ri=riverInfo(x,z);if(ri.d<ri.half+ri.bank+8)continue;
   if(x>DT.x0-14&&x<DT.x1+14&&z>DT.z0-14&&z<DT.z1+14)continue;
-  const y=groundHeight(x,z);if(y<seaLevel+1.2)continue;
+  const y=groundHeight(x,z);if(y<seaLevel+1.6||beachAmount(x,z,y)>.3)continue;
   const w=5+rand()*5,d=5+rand()*6,floors=1+Math.floor(rand()*3),h=floors*(2.5+rand()*.28);
   if(isOccupied(x,z,7))continue;
   const ry=rand()*Math.PI*2,g=new THREE.Group();g.position.set(x,y,z);g.rotation.y=ry;staticRoot.add(g);
@@ -835,7 +854,7 @@ const CITY={
  ],
  cols:[
   {x0:26.5,x1:46.5},{x0:56.5,x1:74.5},{x0:84.5,x1:107},
-  {x0:121,x1:142},{x0:154,x1:176},{x0:188,x1:210},{x0:222,x1:243},{x0:257,x1:278},{x0:290,x1:312},{x0:324,x1:344}
+  {x0:121,x1:142},{x0:154,x1:176},{x0:188,x1:210},{x0:222,x1:243},{x0:257,x1:278},{x0:290,x1:312},{x0:324,x1:344},{x0:356,x1:382}
  ],
  rows:[
   {z0:-207,z1:-194},{z0:-182,z1:-166},{z0:-154,z1:-138},{z0:-126,z1:-110},
@@ -1845,6 +1864,7 @@ function buildMidrise(cx,cz,w,d,floors,kind,rng,opts={}){
  addShopBase(cx,cz,y0,w,d,hBase);
  facadeBox(cx,cz,y0+hBase,w,d,upH,FACADE[kind],{unit:12,interior:false});
  const top=y0+hBase+upH;
+ meshBox(staticRoot,w+.34,.08,d+.34,roofMat,cx,top+.36,cz,false);
  meshBox(staticRoot,w+.42,.34,d+.42,opts.trimMat||concreteLight,cx,top+.17,cz,false);
  addParapet(cx,cz,top+.34,w+.42,d+.42,concreteLight,.7,.26);
  // decorative string courses every few storeys
@@ -2121,7 +2141,7 @@ const NEW_BLOCK_STATS={towers:0,midrise:0,landmarks:0};
   g.strokeStyle='#d4bd91';g.lineWidth=4;g.strokeRect(12,12,w-24,h-24);
   g.fillStyle='#f2ead8';g.font='bold 108px Outfit, sans-serif';g.textAlign='center';g.textBaseline='middle';g.letterSpacing='10px';
   g.fillText('DOWNTOWN',w/2,h*.42);
-  g.fillStyle='#d4bd91';g.font='600 40px "IBM Plex Sans Arabic", sans-serif';g.fillText('وسط المدينة  ·  لوس أنجلوس',w/2,h*.76);
+  g.fillStyle='#d4bd91';g.font='600 40px "IBM Plex Sans Arabic", sans-serif';g.fillText('وسط المدينة  ·  مدار',w/2,h*.76);
  });
  const sm=new THREE.MeshStandardMaterial({map:signTex,emissiveMap:signTex,emissive:0xffffff,emissiveIntensity:.35,roughness:.55,metalness:.15});
  const panel=new THREE.Mesh(new THREE.PlaneGeometry(9.0,2.25),sm);panel.position.set(sx,CITY_Y+2.35,sz+.82);staticRoot.add(panel);
@@ -2198,7 +2218,7 @@ for(const col of CITY.cols)for(const row of CITY.rows){
 
 // ===== Rocks, boulders & riverbank reeds =====
 const rockGeos=[new THREE.IcosahedronGeometry(1,0),new THREE.DodecahedronGeometry(1,0),new THREE.IcosahedronGeometry(1,1)];
-const rockMats=[0x8d8677,0x767062,0x9a9282,0x655f53,0x7f7a6d].map((c,i)=>{const m=new THREE.MeshStandardMaterial({color:c,roughness:.94,metalness:0,flatShading:true,envMapIntensity:.25});m.name='rock-'+i;return m;});
+const rockMats=[0x7d7565,0x6a6354,0x88806e,0x5b5549,0x716b5c].map((c,i)=>{const m=new THREE.MeshStandardMaterial({color:c,roughness:.97,metalness:0,flatShading:true,envMapIntensity:.2});m.name='rock-'+i;return m;});
 function addRock(x,y,z,sx,sy,sz,matIdx=0,geoIdx=0,rotY=rand()*Math.PI*2){
  const m=new THREE.Mesh(rockGeos[geoIdx%rockGeos.length],rockMats[matIdx%rockMats.length]);
  m.position.set(x,y+sy*.35,z);m.rotation.set((rand()-.5)*.3,rotY,(rand()-.5)*.3);m.scale.set(sx,sy,sz);
@@ -2339,7 +2359,7 @@ function addBush(x,z,s=1){
 }
 function canPlaceTree(x,z,pad=3.2){
  if((x/islandRx)**2+(z/islandRz)**2>.78)return false;
- const h=groundHeight(x,z);if(h<seaLevel+1.25)return false;
+ const h=groundHeight(x,z);if(h<seaLevel+2.55||beachAmount(x,z,h)>.25)return false;
  if(roadDist(x,z)<13.5)return false;
  const ri=riverInfo(x,z);
  let need=ri.half+ri.bank+4.5;
@@ -2352,14 +2372,14 @@ function canPlaceTree(x,z,pad=3.2){
 }
 // Groves & scattered trees across the hills and meadows
 let placedPines=0,placedLeaf=0,placedCyp=0,placedBushes=0,attempts=0;
-while((placedPines<90||placedLeaf<96||placedCyp<38||placedBushes<120)&&attempts<8200){
+while((placedPines<132||placedLeaf<132||placedCyp<56||placedBushes<170)&&attempts<13000){
  attempts++;
  const x=(rand()-.5)*islandRx*1.72,z=(rand()-.5)*islandRz*1.72;
  const roll=rand();
- const wantBush=placedBushes<120&&roll<.3;
+ const wantBush=placedBushes<170&&roll<.3;
  if(wantBush){
   if((x/islandRx)**2+(z/islandRz)**2>.8)continue;
-  const h=groundHeight(x,z);if(h<seaLevel+.85)continue;
+  const h=groundHeight(x,z);if(h<seaLevel+1.7||beachAmount(x,z,h)>.35)continue;
   if(roadDist(x,z)<8)continue;
   const ri=riverInfo(x,z);if(ri.d<ri.half+ri.bank+1.5)continue;
   if(x>DT.x0-5&&x<DT.x1+1&&z>DT.z0-6&&z<DT.z1+6)continue;
@@ -2369,17 +2389,40 @@ while((placedPines<90||placedLeaf<96||placedCyp<38||placedBushes<120)&&attempts<
  }
  if(!canPlaceTree(x,z))continue;
  const h=groundHeight(x,z);
- if(h>2.9&&placedPines<90&&(roll<.62||placedLeaf>=96)){addPine(x,z,.85+rand()*.45);placedPines++;}
- else if(placedLeaf<96&&(roll<.4||placedPines>=90)){addBroadleaf(x,z,.85+rand()*.5);placedLeaf++;}
- else if(placedCyp<38&&roll>.52){addCypress(x,z,.8+rand()*.4);placedCyp++;}
+ if(h>2.9&&placedPines<132&&(roll<.6||placedLeaf>=132)){addPine(x,z,.85+rand()*.45);placedPines++;}
+ else if(placedLeaf<132&&(roll<.42||placedPines>=132)){addBroadleaf(x,z,.85+rand()*.5);placedLeaf++;}
+ else if(placedCyp<56&&roll>.52){addCypress(x,z,.8+rand()*.4);placedCyp++;}
+}
+// Dense groves & woodland pockets add depth to the hills and read clearly from the air
+{
+ let groves=0,groveAttempts=0;
+ while(groves<10&&groveAttempts<260){
+  groveAttempts++;
+  const a=rand()*Math.PI*2,rf=Math.sqrt(rand())*.71;
+  const gx=Math.cos(a)*islandRx*rf,gz=Math.sin(a)*islandRz*rf;
+  const gh=groundHeight(gx,gz);
+  if(gh<seaLevel+2.6||beachAmount(gx,gz,gh)>.1)continue;
+  if(!canPlaceTree(gx,gz,1.6))continue;
+  const high=gh>2.6,count=11+Math.floor(rand()*8);
+  let placed=0,guard=0;
+  while(placed<count&&guard++<count*4){
+   const ang=rand()*Math.PI*2,rad=3.5+rand()*16;
+   const x=gx+Math.cos(ang)*rad,z=gz+Math.sin(ang)*rad;
+   if(!canPlaceTree(x,z,2.0))continue;
+   if(high?rand()<.72:rand()<.35){addPine(x,z,.8+rand()*.45);placedPines++;}
+   else{addBroadleaf(x,z,.82+rand()*.5);placedLeaf++;}
+   placed++;
+  }
+  if(placed>=5)groves++;
+ }
 }
 // Palms dotted around the coast, village and meadows
 let placedPalms=0;attempts=0;
-while(placedPalms<48&&attempts<4200){
+while(placedPalms<64&&attempts<5000){
  attempts++;
  const a=rand()*Math.PI*2,rf=.5+rand()*.36;
  const x=Math.cos(a)*islandRx*rf,z=Math.sin(a)*islandRz*rf;
- const h=groundHeight(x,z);if(h<seaLevel+1.0)continue;
+ const h=groundHeight(x,z);if(h<seaLevel+.8)continue;
  if(roadDist(x,z)<9.5)continue;
  const ri=riverInfo(x,z);if(ri.d<ri.half+ri.bank+4)continue;
  if(x>DT.x0-6&&x<DT.x1+1&&z>DT.z0-7&&z<DT.z1+7)continue;
@@ -2394,22 +2437,60 @@ for(let i=3;i<ROAD_N;i+=17){
  const px=s.x+s.sx*lat,pz=s.z+s.sz*lat;
  const ri=riverInfo(px,pz);if(ri.d<ri.half+ri.bank+2)continue;
  if(s.core||isDowntown(px,pz))continue;
- if(groundHeight(px,pz)<seaLevel+.9)continue;
+ const ph=groundHeight(px,pz);if(ph<seaLevel+1.5||beachAmount(px,pz,ph)>.4)continue;
  if(treeSpots.some(t=>Math.hypot(px-t.x,pz-t.z)<t.r+2.2))continue;
  if(rand()<.55){addPalm(px,pz,{h:6.2+rand()*3.8,lean:(side*-1.0)+ (rand()-.5)*1.6});treeSpots.push({x:px,z:pz,r:1.0});}
  else{addCypress(px,pz,.75+rand()*.3);treeSpots.push({x:px,z:pz,r:.8});}
 }
+// Green belt framing the southern edge of downtown (breaks the city slab's hard edge into the meadow)
+for(const col of CITY.cols){
+ const xs=[col.x0+2.6,(col.x0+col.x1)/2,col.x1-2.6];
+ for(let k=0;k<xs.length;k++){
+  if(rand()<.22)continue;
+  const x=xs[k]+(rand()-.5)*1.6,z=DT.z1+2.2+rand()*3.6;
+  const ri=riverInfo(x,z);if(ri.d<ri.half+ri.bank+4)continue;
+  if(treeSpots.some(t=>Math.hypot(x-t.x,z-t.z)<t.r+2.0))continue;
+  if(k===1)addBroadleaf(x,z,.9+rand()*.4);
+  else if(rand()<.4)addCypress(x,z,.8+rand()*.3);
+  else addBroadleaf(x,z,.8+rand()*.35);
+ }
+}
+// Palms lining the east approaches where city avenues meet the coastal ring road
+for(const s of CITY.ew){
+ const cross=ringCrossAtZ(s.c);if(!cross)continue;
+ for(let x=386;x<cross.x-9;x+=13){
+  for(const side of [-1,1]){
+   if(rand()<.3)continue;
+   const px=x+(rand()-.5)*2,pz=s.c+side*(s.w/2+2.1+rand()*1.2);
+   const ph=groundHeight(px,pz);if(beachAmount(px,pz,ph)>.4)continue;
+   if(treeSpots.some(t=>Math.hypot(px-t.x,pz-t.z)<t.r+2.4))continue;
+   addPalm(px,pz,{h:6.2+rand()*3.4,coconuts:rand()<.4});
+   treeSpots.push({x:px,z:pz,r:.9});
+  }
+ }
+}
 
-// ===== Distant islands for horizon depth =====
+// ===== Distant islands for horizon depth: hazy twin-peak silhouettes rooted under the waterline =====
 {
- const farMat=new THREE.MeshStandardMaterial({color:0x64807e,roughness:1,metalness:0,envMapIntensity:.15});
- for(const [bx,bz,sx,sz,count] of [[-880,-590,240,135,3],[900,-730,260,150,3],[-800,620,190,110,2],[680,760,220,125,2]]){
+ const farMat=new THREE.MeshStandardMaterial({color:0x8ea7b2,roughness:1,metalness:0,envMapIntensity:.08});
+ const farPeakGeo=new THREE.ConeGeometry(1,1,8,1),farBaseGeo=new THREE.IcosahedronGeometry(1,1);
+ for(const [bx,bz,sx,sz,count] of [[-880,-590,240,135,4],[900,-730,260,150,4],[-800,620,190,110,3],[680,760,220,125,3]]){
   for(let i=0;i<count;i++){
-   const geo=new THREE.IcosahedronGeometry(1,2);
-   const m=new THREE.Mesh(geo,farMat);
-   m.position.set(bx+(rand()-.5)*sx*1.1,seaLevel-9+rand()*7,bz+(rand()-.5)*sz*1.1);
-   m.scale.set(sx*(.42+rand()*.42),13+rand()*20,sz*(.42+rand()*.42));m.rotation.y=rand()*Math.PI;
-   m.castShadow=false;m.receiveShadow=false;staticRoot.add(m);
+   const px=bx+(rand()-.5)*sx*2.0,pz=bz+(rand()-.5)*sz*2.0;
+   const w=55+rand()*70,h=26+rand()*28;
+   const peak=new THREE.Mesh(farPeakGeo,farMat);
+   peak.position.set(px,seaLevel-2+h*.42,pz);peak.rotation.y=rand()*Math.PI;peak.scale.set(w,h,.62+rand()*.32);
+   peak.castShadow=false;peak.receiveShadow=false;staticRoot.add(peak);
+   const foot=new THREE.Mesh(farBaseGeo,farMat);
+   foot.position.set(px,seaLevel-2.2,pz);foot.rotation.y=rand()*Math.PI;foot.scale.set(w*1.12,6.5,w*(.72+rand()*.3));
+   foot.castShadow=false;foot.receiveShadow=false;staticRoot.add(foot);
+   if(rand()<.65){
+    const w2=w*(.45+rand()*.3),h2=h*(.5+rand()*.35);
+    const sub=new THREE.Mesh(farPeakGeo,farMat);
+    sub.position.set(px+(rand()<.5?-1:1)*w*.55,seaLevel-2+h2*.42,pz+(rand()-.5)*sz*.9);
+    sub.rotation.y=rand()*Math.PI;sub.scale.set(w2,h2,.65+rand()*.3);
+    sub.castShadow=false;sub.receiveShadow=false;staticRoot.add(sub);
+   }
   }
  }
 }
@@ -2547,6 +2628,7 @@ const grassUniforms={uTime:{value:0}};
   const ri=riverInfo(x,z);if(ri.d<ri.half+ri.bank*.62)continue;
   if(x>DT.x0-.5&&x<DT.x1+.5&&z>DT.z0-.5&&z<DT.z1+.5)continue;
   const y=groundHeight(x,z);if(y<seaLevel+.82||y>13.5)continue;
+  if(beachAmount(x,z,y)>.28)continue;
   if(isOccupied(x,z,1.35))continue;
   const w=.62+rand()*1.12,h=.38+rand()*.58;
   dummy.position.set(x,y-.03,z);
@@ -3407,7 +3489,7 @@ function surfaceGrip(surf,x,z){
  }
  if(surf.slab)return {mu:.99,roll:1.1,bump:.0007,soft:0,type:'slab',label:'رصيف',track:0};
  const gh=groundHeight(x,z);
- if(gh<seaLevel+1.0)return {mu:.47,roll:8.6,bump:.015,soft:12.5,type:'sand',label:'رمل',dust:'sand',track:1};
+ if(beachAmount(x,z,gh)>.4)return {mu:.47,roll:8.6,bump:.015,soft:12.5,type:'sand',label:'رمل',dust:'sand',track:1};
  const ri=riverInfo(x,z);
  if(ri.d<ri.half+ri.bank*.55)return {mu:.53,roll:6.5,bump:.011,soft:5.0,type:'grass',label:'عشب رطب',dust:'mud',track:1};
  return {mu:.62,roll:4.8,bump:.009,soft:3.8,type:'grass',label:'عشب',dust:'grass',track:1};
