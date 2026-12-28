@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { Water } from 'three/addons/objects/Water.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 const canvas=document.querySelector('#world');
@@ -27,7 +28,8 @@ function smoothstep(a,b,x){const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);}
 
 // ===== Sky dome: gradient atmosphere, sun disc & drifting procedural clouds =====
 // Late-afternoon sun over the south-east coast, so the skyline is front-lit from the south.
-const SUN_DIR=new THREE.Vector3(.5,.47,.52).normalize();
+// Azimuth matches the HDRI's sun (≈39°) so image-based reflections and cast shadows share one light direction.
+const SUN_DIR=new THREE.Vector3(.684,.470,.558).normalize();
 const skyUniforms={
  uSunDir:{value:SUN_DIR.clone()},
  uZenith:{value:new THREE.Color(0x1e5fb8)},
@@ -91,22 +93,47 @@ scene.add(sunLight,sunLight.target);
 const SUN_OFFSET=SUN_DIR.clone().multiplyScalar(430);
 const fillLight=new THREE.DirectionalLight(0xa8ccf2,.28);fillLight.position.set(-160,120,140);scene.add(fillLight);
 
-// Environment map generated from the exact same sky shader + island palette → coherent reflections on glass, paint, chrome & water.
+// ===== HDRI image-based lighting (Poly Haven · Kloppenheim 06 Pure Sky · CC0) =====
+// A fast analytic PMREM built from the visible sky shader lights the first frames immediately;
+// once the 1K Radiance HDRI is decoded it replaces the fallback for true HDR reflections on
+// glass, car paint, chrome, wet surfaces and water. Failed loads simply keep the fallback.
 const pmrem=new THREE.PMREMGenerator(renderer);
-const envMap=(()=>{
+pmrem.compileEquirectangularShader();
+const fallbackEnv=(()=>{
  const es=new THREE.Scene();
  const envSkyMat=skyMat.clone();envSkyMat.depthTest=true;envSkyMat.uniforms.uTime.value=38.0;
- const eSky=new THREE.Mesh(new THREE.SphereGeometry(1,32,18),envSkyMat);eSky.scale.setScalar(900);es.add(eSky);
+ const eSkyGeo=new THREE.SphereGeometry(1,32,18);
+ const eSky=new THREE.Mesh(eSkyGeo,envSkyMat);eSky.scale.setScalar(900);es.add(eSky);
  // lower hemisphere: open sea around the island, matching the shoreline palette
- const sea=new THREE.Mesh(new THREE.CircleGeometry(900,40),new THREE.MeshBasicMaterial({color:0x3c6a80}));
- sea.rotation.x=-Math.PI/2;sea.position.y=-22;es.add(sea);
- const land=new THREE.Mesh(new THREE.CircleGeometry(300,40),new THREE.MeshBasicMaterial({color:0x6f7c60}));
- land.rotation.x=-Math.PI/2;land.position.y=-21.4;land.scale.set(1.06,1,.9);es.add(land);
+ const seaGeo=new THREE.CircleGeometry(900,40),seaMat=new THREE.MeshBasicMaterial({color:0x3c6a80});
+ const sea=new THREE.Mesh(seaGeo,seaMat);sea.rotation.x=-Math.PI/2;sea.position.y=-22;es.add(sea);
+ const landGeo=new THREE.CircleGeometry(300,40),landMat=new THREE.MeshBasicMaterial({color:0x6f7c60});
+ const land=new THREE.Mesh(landGeo,landMat);land.rotation.x=-Math.PI/2;land.position.y=-21.4;land.scale.set(1.06,1,.9);es.add(land);
  const rt=pmrem.fromScene(es,.035,1,3000).texture;
- pmrem.dispose();
+ eSkyGeo.dispose();envSkyMat.dispose();seaGeo.dispose();seaMat.dispose();landGeo.dispose();landMat.dispose();
  return rt;
 })();
-scene.environment=envMap;
+scene.environment=fallbackEnv;
+scene.userData.environment={source:'procedural-fallback',hdri:false};
+const HDRI_INFO={
+ source:'Poly Haven',asset:'kloppenheim_06_puresky_1k.hdr',name:'Kloppenheim 06 (Pure Sky)',
+ author:'Greg Zaal',license:'CC0',url:'https://polyhaven.com/a/kloppenheim_06_puresky'
+};
+new RGBELoader().load(new URL('./assets/hdri/kloppenheim_06_puresky_1k.hdr',import.meta.url).href,(hdrTex)=>{
+ hdrTex.mapping=THREE.EquirectangularReflectionMapping;
+ const hdriEnv=pmrem.fromEquirectangular(hdrTex).texture;
+ hdriEnv.name='hdri-kloppenheim-06';
+ const previous=scene.environment;
+ scene.environment=hdriEnv;
+ scene.userData.environment={source:'hdri',hdri:true,resolution:[hdrTex.image.width,hdrTex.image.height],...HDRI_INFO};
+ if(previous&&previous!==hdriEnv)previous.dispose();
+ hdrTex.dispose();
+ pmrem.dispose();
+},undefined,(err)=>{
+ console.warn('HDRI environment unavailable; keeping the procedural sky PMREM.',err);
+ scene.userData.environment={source:'procedural-fallback',hdri:false,...HDRI_INFO};
+ pmrem.dispose();
+});
 
 // ===== Small utilities =====
 function seeded(seed){return()=>{seed=(seed*1664525+1013904223)>>>0;return seed/4294967296;};}
