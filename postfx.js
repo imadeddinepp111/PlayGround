@@ -56,6 +56,12 @@ varying vec2 vUv;
 uniform sampler2D tScene;
 uniform sampler2D tDepth;
 uniform sampler2D tBloom;
+uniform mat4 uProj;
+uniform mat4 uInvProj;
+uniform mat4 uCamWorld;
+uniform mat4 uView;
+uniform vec2 uTexel;
+uniform float uSSR;
 uniform vec2 uResolution;
 uniform vec2 uBloomTexel;
 uniform float uNear;
@@ -127,6 +133,79 @@ vec3 sampleBloom(vec2 uv){
      +texture2D(tBloom,uv+vec2(0.0,d.y)).rgb+texture2D(tBloom,uv-vec2(0.0,d.y)).rgb)*0.16;
   return b;
 }
+vec3 viewFromDepth(vec2 uvp,float d){
+  vec4 p=uInvProj*vec4(uvp*2.0-1.0,d*2.0-1.0,1.0);
+  return p.xyz/max(p.w,1e-5);
+}
+// Lightweight depth-driven SSR for up-facing surfaces (roads, roofs, bonnets and water).
+// It starts from the reconstructed world normal, marches the reflection ray in screen space
+// and fades out toward the edges so it layers cleanly over HDRI / local-probe reflections.
+vec4 traceSSR(vec2 uv,float centerD,float aspect){
+  if(uSSR<0.001) return vec4(0.0);
+  float d=texture2D(tDepth,uv).x;
+  if(d>=0.99999) return vec4(0.0);
+  float linD=linDepth(d);
+  if(linD>120.0) return vec4(0.0);
+  vec3 vp=viewFromDepth(uv,d);
+  vec2 tx=vec2(uTexel.x*1.25,0.0),ty=vec2(0.0,uTexel.y*1.25);
+  float dR=texture2D(tDepth,uv+tx).x, dU=texture2D(tDepth,uv+ty).x;
+  float lR=linDepth(dR), lU=linDepth(dU);
+  if(abs(lR-linD)>max(2.4,linD*0.16)||abs(lU-linD)>max(2.4,linD*0.16)) return vec4(0.0);
+  vec3 vpR=viewFromDepth(uv+tx,dR), vpU=viewFromDepth(uv+ty,dU);
+  vec3 Nv=normalize(cross(vpR-vp,vpU-vp));
+  vec3 Nw=normalize(mat3(uCamWorld)*Nv);
+  if(Nw.y<0.0) Nw=-Nw;
+  float upMask=smoothstep(0.52,0.82,Nw.y);
+  if(upMask<0.01) return vec4(0.0);
+  vec3 wp=(uCamWorld*vec4(vp,1.0)).xyz;
+  vec3 V=normalize(uCamWorld[3].xyz-wp);
+  float NoV=clamp(dot(Nw,V),0.0,1.0);
+  vec3 R=reflect(-V,Nw);
+  if(R.y<0.015) return vec4(0.0);
+  float fresnel=0.045+0.955*pow(1.0-NoV,4.0);
+  float stepLen=max(0.42,linD*0.032);
+  vec3 rayPos=wp+Nw*0.07+R*0.10;
+  vec3 hitCol=vec3(0.0);
+  float hitW=0.0;
+  for(int i=0;i<SSR_STEPS;i++){
+    stepLen*=1.34;
+    rayPos+=R*stepLen;
+    vec4 vp4=uView*vec4(rayPos,1.0);
+    if(vp4.z>-0.2) break;
+    vec4 cp=uProj*vec4(vp4.xyz,1.0);
+    vec2 suv=cp.xy/cp.w*0.5+0.5;
+    if(suv.x<0.0||suv.x>1.0||suv.y<0.0||suv.y>1.0) break;
+    float sd=linDepth(texture2D(tDepth,suv).x);
+    if(sd>1000.0) continue;
+    float rd=-vp4.z;
+    float diff=rd-sd;
+    float thick=max(0.85,rd*0.08+stepLen*1.6);
+    if(diff>0.07&&diff<thick){
+      vec3 sc=min(texture2D(tScene,suv).rgb,vec3(5.5));
+      float edge=smoothstep(0.0,0.085,min(min(suv.x,1.0-suv.x),min(suv.y,1.0-suv.y)));
+      hitCol=sc;
+      hitW=edge*(1.0-0.68*float(i)/float(SSR_STEPS));
+      break;
+    }
+  }
+  if(hitW<0.001) return vec4(0.0);
+  float distFade=1.0-smoothstep(64.0,108.0,linD);
+  // Roughness proxy: flat glossy tarmac / paint has little local contrast, while grass, trees and
+  // clutter carry strong high-frequency luminance detail. Organic surfaces therefore receive only a
+  // faint grazing sheen instead of a mirror-like wash, keeping their texture crisp.
+  vec2 ox=vec2(uTexel.x*2.5,0.0),oy=vec2(0.0,uTexel.y*2.5);
+  vec3 cC=texture2D(tScene,uv).rgb;
+  vec3 cR=texture2D(tScene,uv+ox).rgb+texture2D(tScene,uv-ox).rgb;
+  vec3 cU=texture2D(tScene,uv+oy).rgb+texture2D(tScene,uv-oy).rgb;
+  float grad=length(cR-cC*2.0)+length(cU-cC*2.0);
+  float lumaC=max(max(cC.r,cC.g),cC.b)+0.06;
+  float detail=clamp(grad/max(lumaC,0.06)*0.55,0.0,1.0);
+  // green-dominant receivers (lawns, meadows, hedges) are matte dielectrics, not wet tarmac
+  float greenish=clamp((cC.g-max(cC.r,cC.b))/max(lumaC,0.05)*2.6,0.0,1.0);
+  float smoothMask=(1.0-smoothstep(0.16,0.7,detail)*0.94)*(1.0-greenish*0.95);
+  float weight=clamp(fresnel*upMask*uSSR*hitW*distFade*smoothMask,0.0,0.72);
+  return vec4(hitCol,weight);
+}
 void main(){
   vec2 uv=vUv;
   vec2 centered=uv-0.5;
@@ -157,6 +236,15 @@ void main(){
     }
     col=acc/wsum;
   }
+
+  // ---- screen-space reflections (desktop): glossy roads, roofs, glass & car bodywork ----
+#if SSR_STEPS > 0
+  {
+    vec4 ssr=traceSSR(uv,centerD,aspect);
+    // blend a fraction of the base radiance toward the reflected colour so it reads as a controlled sheen
+    col=mix(col,ssr.rgb,ssr.a*0.78);
+  }
+#endif
 
   // ---- radial speed blur toward frame edges while driving fast ----
   if(uSpeedBlur>0.002){
@@ -216,7 +304,7 @@ const GRADES = {
     shadowTint: [-0.014, 0.008, 0.030], highlightTint: [0.032, 0.016, -0.010],
     bloom: 0.42, bloomThreshold: 0.92, bloomKnee: 0.55,
     vignette: 0.27, grain: 0.024, chroma: 0.0022,
-    dof: 1.0, focusRange: 11.0
+    dof: 1.0, focusRange: 11.0, ssr: 0.52
   },
   la: {
     exposure: 1.03, temp: 0.068, tint: -0.006,
@@ -225,7 +313,7 @@ const GRADES = {
     shadowTint: [-0.020, 0.008, 0.036], highlightTint: [0.040, 0.021, -0.013],
     bloom: 0.46, bloomThreshold: 0.90, bloomKnee: 0.55,
     vignette: 0.29, grain: 0.022, chroma: 0.0026,
-    dof: 1.08, focusRange: 11.0
+    dof: 1.08, focusRange: 11.0, ssr: 0.6
   }
 };
 
@@ -257,9 +345,12 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
   });
   const compositeMat = new THREE.ShaderMaterial({
     ...baseMatOpts, vertexShader: VERT, fragmentShader: COMPOSITE_FRAG,
-    defines: { TAPS: isMobile ? 8 : 14 },
+    defines: { TAPS: isMobile ? 8 : 14, SSR_STEPS: isMobile ? 0 : 12 },
     uniforms: {
       tScene: { value: null }, tDepth: { value: null }, tBloom: { value: null },
+      uProj: { value: new THREE.Matrix4() }, uInvProj: { value: new THREE.Matrix4() },
+      uCamWorld: { value: new THREE.Matrix4() }, uView: { value: new THREE.Matrix4() },
+      uTexel: { value: new THREE.Vector2(1, 1) }, uSSR: { value: 0.65 },
       uResolution: { value: new THREE.Vector2(1, 1) },
       uBloomTexel: { value: new THREE.Vector2(1, 1) },
       uNear: { value: 0.1 }, uFar: { value: 1700 },
@@ -313,6 +404,7 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     u.uBloom.value = g.bloom;
     u.uVignette.value = g.vignette; u.uGrain.value = g.grain; u.uChroma.value = g.chroma;
     u.uDof.value = g.dof; u.uFocusRange.value = g.focusRange;
+    u.uSSR.value = isMobile ? 0.0 : (g.ssr || 0);
     brightMat.uniforms.uThreshold.value = g.bloomThreshold;
     brightMat.uniforms.uKnee.value = g.bloomKnee;
   }
@@ -335,6 +427,7 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     compositeMat.uniforms.uResolution.value.set(pixelW, pixelH);
     compositeMat.uniforms.uBloomTexel.value.set(1 / bloomW, 1 / bloomH);
     brightMat.uniforms.uTexel.value.set(1 / pixelW, 1 / pixelH);
+    compositeMat.uniforms.uTexel.value.set(1 / pixelW, 1 / pixelH);
   }
 
   // ---- passes ----
@@ -351,10 +444,16 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
       renderer.render(scene, camera);
       return;
     }
+    const u = compositeMat.uniforms;
     // 1) scene -> linear HDR target (tone mapping is skipped automatically for render targets)
     renderer.setRenderTarget(sceneRT);
     renderer.clear();
     renderer.render(scene, camera);
+
+    u.uProj.value.copy(camera.projectionMatrix);
+    u.uInvProj.value.copy(camera.projectionMatrixInverse);
+    u.uCamWorld.value.copy(camera.matrixWorld);
+    u.uView.value.copy(camera.matrixWorldInverse);
 
     // 2) bright pass + blur pyramid at half resolution
     brightMat.uniforms.tDiffuse.value = sceneRT.texture;
@@ -377,7 +476,6 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     }
 
     // 3) composite to screen
-    const u = compositeMat.uniforms;
     u.tScene.value = sceneRT.texture;
     u.tDepth.value = depthTex;
     u.tBloom.value = bloomA.texture;
