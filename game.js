@@ -3039,28 +3039,129 @@ for(const [sx,wz,front] of [[-1,1.42,true],[1,1.42,true],[-1,-1.40,false],[1,-1.
 }
 
 
-// ===== VFX: particles (tyre smoke, dust, sparks, water spray) =====
-const MAXP=280;
+// ===== Local reflection probe: real-time city & sky reflections on the car paint, glass and chrome =====
+// A tiny 6-face cube camera re-captures the street around the car every few tenths of a second (cheaper on phones).
+// Its cube render target is PMREM-filtered by three.js and assigned only to vehicle materials, so building façades,
+// trees, road signage and the sky visibly slide across the clearcoat as you drive — while world lighting stays on the HDRI.
+const carReflection=(()=>{
+ const size=isMobile?32:64;
+ const cubeHDR=renderer.capabilities.isWebGL2&&(renderer.extensions.has('EXT_color_buffer_half_float')||renderer.extensions.has('EXT_color_buffer_float'));
+ const cubeRT=new THREE.WebGLCubeRenderTarget(size,{
+  type:cubeHDR?THREE.HalfFloatType:THREE.UnsignedByteType,generateMipmaps:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter
+ });
+ cubeRT.texture.name='car-local-reflection';
+ const cubeCam=new THREE.CubeCamera(.25,900,cubeRT);
+ scene.add(cubeCam);
+ const mats=[
+  ...carPaintMats.map(m=>[m,.96]),[carGlassMat,1.12],[carChromeMat,1.26],[rimMat,1.18],
+  [rimDarkMat,.95],[brakeMat,.85],[carTrimMat,.82]
+ ];
+ for(const [m,k] of mats){m.userData.envBase=m.envMapIntensity;m.envMap=cubeRT.texture;m.envMapIntensity=m.userData.envBase*k;m.needsUpdate=true;}
+ const interval=isMobile?1.05:.38;
+ let lastT=-99,force=true,captures=0;
+ const lastPos=new THREE.Vector3(1e9,0,1e9);
+ function update(time){
+  if(!force&&time-lastT<interval)return false;
+  const dx=car.x-lastPos.x,dz=car.z-lastPos.z;
+  if(!force&&dx*dx+dz*dz<2.2&&time-lastT<1.7)return false;
+  lastT=time;force=false;captures++;lastPos.set(car.x,car.y,car.z);
+  cubeCam.position.set(car.x,car.y+.92,car.z);
+  const prevVis=carRoot.visible;carRoot.visible=false;
+  const prevShadow=renderer.shadowMap.autoUpdate;renderer.shadowMap.autoUpdate=false;
+  const prevTarget=renderer.getRenderTarget(),prevFace=renderer.getActiveCubeFace(),prevMip=renderer.getActiveMipmapLevel();
+  cubeCam.update(renderer,scene);
+  renderer.shadowMap.autoUpdate=prevShadow;
+  renderer.setRenderTarget(prevTarget,prevFace,prevMip);
+  carRoot.visible=prevVis;
+  // three's WebGLCubeUVMaps sees this flag and refreshes the PMREM mip chain for the new cube capture
+  cubeRT.texture.needsPMREMUpdate=true;
+  return true;
+ }
+ function markDirty(){force=true;}
+ return {update,markDirty,cubeRT,cubeCam,interval,get captures(){return captures;},get lastTime(){return lastT;}};
+})();
+
+// ===== VFX: layered particles — soft smoke/dust + hard chips, rock, grass clippings, sand grains, sparks & spray =====
+// One draw call. aShape selects the sprite silhouette; aRot spins angular chips & blades; floor/bounce integrate
+// lightweight ground collisions so gravel, rock fragments, grass and sand bounce and settle on the surface they came from.
+const MAXP=isMobile?240:520;
 const pPos=new Float32Array(MAXP*3),pColArr=new Float32Array(MAXP*3),pSize=new Float32Array(MAXP),pAlphaArr=new Float32Array(MAXP);
+const pRotArr=new Float32Array(MAXP),pShapeArr=new Float32Array(MAXP);
 const pState=new Array(MAXP).fill(null);
 const pGeo=new THREE.BufferGeometry();
 pGeo.setAttribute('position',new THREE.BufferAttribute(pPos,3));
 pGeo.setAttribute('aColor',new THREE.BufferAttribute(pColArr,3));
 pGeo.setAttribute('aSize',new THREE.BufferAttribute(pSize,1));
 pGeo.setAttribute('aAlpha',new THREE.BufferAttribute(pAlphaArr,1));
+pGeo.setAttribute('aRot',new THREE.BufferAttribute(pRotArr,1));
+pGeo.setAttribute('aShape',new THREE.BufferAttribute(pShapeArr,1));
 const pMat=new THREE.ShaderMaterial({
  transparent:true,depthWrite:false,
  uniforms:{uPixelRatio:{value:renderer.getPixelRatio()}},
- vertexShader:`attribute float aSize;attribute float aAlpha;attribute vec3 aColor;varying float vA;varying vec3 vC;uniform float uPixelRatio;
- void main(){vA=aAlpha;vC=aColor;vec4 mv=modelViewMatrix*vec4(position,1.0);gl_PointSize=aSize*uPixelRatio*(230.0/max(1.0,-mv.z));gl_Position=projectionMatrix*mv;}`,
- fragmentShader:`varying float vA;varying vec3 vC;
- void main(){vec2 c=gl_PointCoord-0.5;float d=length(c);float a=smoothstep(0.5,0.1,d)*vA;if(a<0.01)discard;gl_FragColor=vec4(vC,a);}`
+ vertexShader:`attribute float aSize;attribute float aAlpha;attribute float aRot;attribute float aShape;attribute vec3 aColor;
+  varying float vA;varying vec3 vC;varying float vRot;varying float vShape;uniform float uPixelRatio;
+  void main(){
+   vA=aAlpha;vC=aColor;vRot=aRot;vShape=aShape;
+   vec4 mv=modelViewMatrix*vec4(position,1.0);
+   float sz=aSize*uPixelRatio*(230.0/max(1.0,-mv.z));
+   gl_PointSize=clamp(sz,1.0,150.0*uPixelRatio);
+   gl_Position=projectionMatrix*mv;
+  }`,
+ fragmentShader:`varying float vA;varying vec3 vC;varying float vRot;varying float vShape;
+  void main(){
+   vec2 p=gl_PointCoord-0.5;
+   float cs=cos(vRot),sn=sin(vRot);
+   p=vec2(p.x*cs-p.y*sn,p.x*sn+p.y*cs);
+   float a=0.0;vec3 col=vC;
+   if(vShape<0.5){
+    // wispy smoke / dust puff: procedural turbulence breaks up the circular sprite so it reads as billowing vapour
+    float d=length(p);
+    float n1=sin(p.x*9.0+p.y*6.0+vRot*4.0)*0.5+0.5;
+    float n2=sin(p.x*17.0-p.y*13.0-vRot*6.0)*0.5+0.5;
+    float wisp=(n1*n2-0.25)*0.3;
+    a=smoothstep(0.5,0.07,d+wisp);
+    a*=0.68+0.32*n2;
+    col*=0.84+0.2*(1.0-d*2.0)+0.1*(n1-0.5);
+   }else if(vShape<1.5){
+    // angular rock fragment / soil clod with a lit facet
+    vec2 q=abs(p);
+    float edge=max(max(q.x*1.12,q.y*1.35),q.x*.55+q.y*.72+0.06);
+    a=1.0-smoothstep(0.36,0.44,edge);
+    float shade=clamp(0.74+(-p.x*0.85-p.y*0.65)*1.45,0.42,1.28);
+    col*=shade;
+   }else if(vShape<2.5){
+    // curved grass blade / leaf clipping
+    vec2 q=vec2(p.x+p.y*p.y*0.85,p.y);
+    float d=length(vec2(q.x*4.2,q.y*1.3));
+    a=1.0-smoothstep(0.26,0.42,d);
+    col*=0.72+0.46*smoothstep(-0.5,0.45,p.y)-0.22*abs(q.x)*3.0;
+   }else if(vShape<3.5){
+    // sand grain / water bead / mineral glint
+    vec2 q=abs(p);
+    float d=q.x+q.y;
+    a=1.0-smoothstep(0.25,0.43,d);
+    col*=1.08;
+   }else{
+    // elongated spark / ember streak
+    vec2 q=vec2(p.x*4.6,p.y*1.25);
+    float d=length(q);
+    a=1.0-smoothstep(0.3,0.5,d);
+    col=mix(col,vec3(1.0,0.96,0.78),0.42);
+   }
+   a*=vA;
+   if(a<0.012)discard;
+   gl_FragColor=vec4(col,a);
+  }`
 });
 const pPoints=new THREE.Points(pGeo,pMat);pPoints.frustumCulled=false;pPoints.renderOrder=5;scene.add(pPoints);
 let pCursor=0;
-function spawnParticle(x,y,z,vx,vy,vz,size,life,r,g,b,gravity=-1.2,drag=1.2,grow=1.6,alpha=.55){
+function spawnParticle(x,y,z,vx,vy,vz,size,life,r,g,b,gravity=-1.2,drag=1.2,grow=1.6,alpha=.55,opts){
  const i=pCursor;pCursor=(pCursor+1)%MAXP;
- pState[i]={x,y,z,vx,vy,vz,size,life,maxLife:life,r,g,b,gravity,drag,grow,alpha};
+ const o=opts||{};
+ const rot=o.rot!==undefined?o.rot:rand()*Math.PI*2;
+ pState[i]={x,y,z,vx,vy,vz,size,life,maxLife:life,r,g,b,gravity,drag,grow,alpha,
+  shape:o.shape||0,rot,spin:o.spin||0,bounce:o.bounce||0,floor:o.floor!==undefined?o.floor:-1e9,
+  fadeIn:o.fadeIn||14};
 }
 function updateParticles(dt){
  for(let i=0;i<MAXP;i++){
@@ -3070,14 +3171,34 @@ function updateParticles(dt){
   if(p.life<=0){pState[i]=null;pAlphaArr[i]=0;pSize[i]=0;continue;}
   const dr=Math.exp(-p.drag*dt);
   p.vx*=dr;p.vz*=dr;p.vy=p.vy*dr+p.gravity*dt;
-  p.x+=p.vx*dt;p.y+=p.vy*dt;p.z+=p.vz*dt;
+  p.x+=p.vx*dt;p.z+=p.vz*dt;
+  const prevY=p.y;
+  p.y+=p.vy*dt;
+  // lightweight ground collision for chips, clippings, grains & water beads
+  if(p.floor>-1e8){
+   const rest=p.floor+p.size*.22;
+   if(p.y<rest&&p.vy<0){
+    p.y=rest;
+    if(p.bounce>.04&&p.life>.12&&Math.abs(p.vy)>.45){
+     p.vy=-p.vy*p.bounce;p.vx*=.62;p.vz*=.62;p.spin*=.5;
+    }else{
+     p.vy=0;p.gravity=0;p.vx*=.35;p.vz*=.35;p.spin=0;
+     if(p.life>.4)p.life=.4;
+    }
+   }
+  }
+  if(p.spin)p.rot+=p.spin*dt;
   p.size+=p.grow*dt;
-  const t=p.life/p.maxLife;
+  const t=clamp(p.life/p.maxLife,0,1);
+  const age=1-t;
   pPos[i*3]=p.x;pPos[i*3+1]=p.y;pPos[i*3+2]=p.z;
   pColArr[i*3]=p.r;pColArr[i*3+1]=p.g;pColArr[i*3+2]=p.b;
-  pSize[i]=p.size;pAlphaArr[i]=p.alpha*Math.min(1,t*2.2)*Math.min(1,(1-t)*8+ .25);
+  pRotArr[i]=p.rot;pShapeArr[i]=p.shape;
+  pSize[i]=p.size;
+  pAlphaArr[i]=p.alpha*Math.min(1,t*2.5)*Math.min(1,age*p.fadeIn);
  }
- pGeo.attributes.position.needsUpdate=true;pGeo.attributes.aColor.needsUpdate=true;pGeo.attributes.aSize.needsUpdate=true;pGeo.attributes.aAlpha.needsUpdate=true;
+ pGeo.attributes.position.needsUpdate=true;pGeo.attributes.aColor.needsUpdate=true;pGeo.attributes.aSize.needsUpdate=true;
+ pGeo.attributes.aAlpha.needsUpdate=true;pGeo.attributes.aRot.needsUpdate=true;pGeo.attributes.aShape.needsUpdate=true;
 }
 // Tyre skid marks (ring buffer of quads in one geometry)
 const SKID_MAX=140;
@@ -3163,61 +3284,97 @@ function showToast(text,ms=2400){
  clearTimeout(toastTimer);toastTimer=setTimeout(()=>toastEl.classList.remove('show'),ms);
 }
 
-// Camera modes: chase, wide cinematic, hood
-const cam={mode:0,pos:new THREE.Vector3(),look:new THREE.Vector3(),init:false};
+// Camera modes: low, close Forza-style chase, wide cinematic and hood
+const cam={mode:0,pos:new THREE.Vector3(),look:new THREE.Vector3(),init:false,yaw:0,roll:0,lat:0};
 const CAM_MODES=[
- {dist:7.9,height:3.35,look:1.15,ahead:2.6,fov:58,side:0},
- {dist:13.8,height:6.9,look:.55,ahead:3.0,fov:55,side:0},
- {dist:.35,height:1.4,look:.5,ahead:22,fov:66,side:0}
+ {type:'chase',name:'كاميرا المطاردة',dist:5.55,height:2.12,look:1.02,ahead:4.05,fov:57,fovSpeed:15.5,side:0,roll:.075,zoom:.17},
+ {type:'chase',name:'كاميرا واسعة',dist:11.4,height:4.85,look:.72,ahead:3.1,fov:52,fovSpeed:11,side:0,roll:.038,zoom:.1},
+ {type:'hood',name:'كاميرا الكبوت',dist:.34,height:1.2,look:1.02,ahead:24,fov:68,fovSpeed:8.5,side:0,roll:.075,zoom:0}
 ];
-function snapCamera(){cam.init=false;}
+const _angDiff=(a,b)=>{let d=a-b;while(d>Math.PI)d-=Math.PI*2;while(d<-Math.PI)d+=Math.PI*2;return d;};
+function snapCamera(){cam.init=false;cam.roll=0;cam.lat=0;}
 function cycleCamera(){
  cam.mode=(cam.mode+1)%CAM_MODES.length;snapCamera();
- showToast(cam.mode===0?'كاميرا المطاردة':cam.mode===1?'كاميرا واسعة':'كاميرا الكبوت',1600);
+ showToast(CAM_MODES[cam.mode].name,1600);
 }
 function updateCamera(dt){
- const fx=Math.sin(car.yaw),fz=Math.cos(car.yaw),rx=Math.cos(car.yaw),rz=-Math.sin(car.yaw);
+ const cdt=clamp(dt,0,.05);
+ const fx=Math.sin(car.yaw),fz=Math.cos(car.yaw);
  const cfg=CAM_MODES[cam.mode];
- const spd=Math.hypot(car.vx,car.vz),sf=clamp(spd/54,0,1);
- // look slightly along the velocity vector so a drift or slide is framed naturally instead of snapping at the nose
- let lookYaw=car.yaw;
- if(spd>4&&Math.abs(car.slipAngle||0)>.015){
-  let dyaw=Math.atan2(car.vx,car.vz)-car.yaw;
-  while(dyaw>Math.PI)dyaw-=Math.PI*2;while(dyaw<-Math.PI)dyaw+=Math.PI*2;
-  lookYaw=car.yaw+clamp(dyaw,-.48,.48)*.45;
- }
- const lfx=Math.sin(lookYaw),lfz=Math.cos(lookYaw);
- if(cam.mode===2){
-  const hoodX=car.x+fx*.32,hoodZ=car.z+fz*.32;
-  cam.pos.set(hoodX,car.y+car.bounce+1.33,hoodZ);
-  cam.look.set(car.x+lfx*22,car.y+1.08,car.z+lfz*22);
-  camera.fov+=(cfg.fov+sf*6-camera.fov)*Math.min(1,dt*6);
+ const spd=Math.hypot(car.vx,car.vz),sf=clamp(spd/55,0,1);
+ // Travel heading lets the camera frame a drift naturally instead of snapping around the nose.
+ const travelYaw=spd>2.5?Math.atan2(car.vx,car.vz):car.yaw;
+ const diff=_angDiff(travelYaw,car.yaw);
+ const latG=clamp((car.aLat||0)/9.81,-1.35,1.35);
+ let fovTarget,rollTarget;
+ if(cfg.type==='hood'){
+  // bonnet view: low on the bonnet, slight steering lean and velocity-based look-ahead
+  const lean=clamp(car.steerAngle||0,-.55,.55)*.055;
+  const hoodYaw=car.yaw+lean;
+  cam.pos.set(car.x+fx*.34,car.y+car.bounce+cfg.height-Math.abs(car.pitchDyn||0)*.18,car.z+fz*.34);
+  const lookYaw=car.yaw+clamp(diff,-.52,.52)*.44;
+  cam.look.set(car.x+Math.sin(lookYaw)*cfg.ahead,car.y+car.bounce*.35+cfg.look,car.z+Math.cos(lookYaw)*cfg.ahead);
+  cam.yaw=hoodYaw;
+  fovTarget=cfg.fov+sf*cfg.fovSpeed+(car.throttle&&spd>10?1.3:0);
+  if(!cam.init)camera.fov=cfg.fov;
+  camera.fov+=(fovTarget-camera.fov)*(1-Math.exp(-cdt*4.6));
+  rollTarget=clamp(latG*.03+(car.roll||0)*.55+(car.rollDyn||0)*.55,-.075,.075);
+  cam.roll+=(rollTarget-cam.roll)*(1-Math.exp(-cdt*6.2));
   cam.init=true;
  }else{
-  const zoom=1+sf*.19;
-  const dx=car.x-fx*cfg.dist*zoom+rx*cfg.side,dz=car.z-fz*cfg.dist*zoom+rz*cfg.side;
-  let dy=car.y+cfg.height+sf*.62;
-  const gy=Math.max(groundHeight(dx,dz),seaLevel)+1.2;
-  if(dy<gy)dy=gy;
-  const k=cam.init?1-Math.exp(-dt*4.4):1;
-  cam.pos.x+=(dx-cam.pos.x)*k;cam.pos.y+=(dy-cam.pos.y)*k;cam.pos.z+=(dz-cam.pos.z)*k;
-  const lx=car.x+lfx*cfg.ahead,ly=car.y+cfg.look,lz=car.z+lfz*cfg.ahead;
-  const kl=cam.init?1-Math.exp(-dt*7.5):1;
+  // Forza-style chase: damped heading, low pivot, drift swing, speed pull-back & FOV expansion
+  const driftPull=clamp(Math.abs(car.slipAngle||0)*.95,0,.4);
+  const targetYaw=car.yaw+clamp(diff,-.55,.55)*clamp(.24+driftPull,.24,.64);
+  if(!cam.init||cdt<=0)cam.yaw=targetYaw;
+  else cam.yaw+=_angDiff(targetYaw,cam.yaw)*(1-Math.exp(-cdt*(6.4+sf*.8)));
+  const cy=Math.sin(cam.yaw),cz=Math.cos(cam.yaw),crx=Math.cos(cam.yaw),crz=-Math.sin(cam.yaw);
+  // portrait phones get a little extra breathing room so the car never fills the narrow frame
+  const aspectBoost=clamp((1.12-camera.aspect)*.5,0,.26);
+  const zoom=(1+sf*cfg.zoom)*(1+aspectBoost);
+  // slide gently to the outside of a corner / opposite the drift so the car stays framed
+  const latTarget=clamp((car.steer||0)*sf*.72-(car.slipAngle||0)*.85,-.62,.62);
+  cam.lat+=(latTarget-cam.lat)*(1-Math.exp(-cdt*4.8));
+  const dx=car.x-cy*cfg.dist*zoom+crx*(cfg.side+cam.lat),dz=car.z-cz*cfg.dist*zoom+crz*(cfg.side+cam.lat);
+  let dy=car.y+(cfg.height+sf*sf*.42)*(1+aspectBoost*.45);
+  // never let the chase camera sink through the road, terrain or a bridge deck
+  let floorY=Math.max(groundHeight(dx,dz),seaLevel)+.62;
+  if(!cam.init||cdt>0){
+   const cs=surfaceInfo(dx,dz,car.y+1.3);
+   if(cs&&Math.abs(cs.y-car.y)<6.5)floorY=Math.max(floorY,cs.y+.62);
+  }
+  if(dy<floorY)dy=floorY;
+  const k=cam.init?1-Math.exp(-cdt*7.8):1;
+  const ky=cam.init?1-Math.exp(-cdt*4.6):1;
+  cam.pos.x+=(dx-cam.pos.x)*k;cam.pos.z+=(dz-cam.pos.z)*k;cam.pos.y+=(dy-cam.pos.y)*ky;
+  // look ahead of the nose, with a touch of slip angle, and keep the horizon slightly low (Forza framing)
+  const lookYaw=car.yaw+clamp(diff,-.5,.5)*.3;
+  const lfx=Math.sin(lookYaw),lfz=Math.cos(lookYaw);
+  const ahead=cfg.ahead+sf*1.9+(car.throttle&&spd>10?.45:0);
+  const lx=car.x+lfx*ahead,ly=car.y+cfg.look+sf*.14,lz=car.z+lfz*ahead;
+  const kl=cam.init?1-Math.exp(-cdt*10.5):1;
   cam.look.x+=(lx-cam.look.x)*kl;cam.look.y+=(ly-cam.look.y)*kl;cam.look.z+=(lz-cam.look.z)*kl;
-  const fovTarget=cfg.fov+sf*10.5+(car.throttle&&spd>10?.9:0);
-  camera.fov+=(fovTarget-camera.fov)*Math.min(1,Math.max(dt,.0001)*3.6);
-  if(dt>0)cam.init=true;
+  fovTarget=cfg.fov+sf*cfg.fovSpeed*(.36+.64*sf)+(car.throttle&&spd>10?1.2:0);
+  if(!cam.init)camera.fov=cfg.fov;
+  camera.fov+=(fovTarget-camera.fov)*(1-Math.exp(-cdt*3.8));
+  rollTarget=clamp((-latG*.036+(car.rollDyn||0)*.42+(car.slipAngle||0)*.045)*(cfg.roll/.075),-.085,.085);
+  cam.roll+=(rollTarget-cam.roll)*(1-Math.exp(-cdt*5.4));
+  if(cdt>0)cam.init=true;
  }
+ const t=performance.now()*.001;
  const sh=car.shake;let ox=0,oy=0,oz=0;
  if(sh>.003){
-  const t=performance.now()*.001;
-  ox=(Math.sin(t*57.3)+Math.sin(t*131.7)*.5)*sh*.5;
-  oy=(Math.sin(t*73.1+1.3)+Math.sin(t*97.3)*.4)*sh*.42;
-  oz=Math.cos(t*61.9)*sh*.35;
+  ox=(Math.sin(t*57.3)+Math.sin(t*131.7)*.5)*sh*.42;
+  oy=(Math.sin(t*73.1+1.3)+Math.sin(t*97.3)*.4)*sh*.38;
+  oz=Math.cos(t*61.9)*sh*.3;
   if(dt>0)car.shake=sh*Math.exp(-5.2*dt);
  }else car.shake=0;
+ // faint high-speed wind tremor (not tied to chassis shake)
+ const wind=sf*sf*.014*(cfg.type==='hood'?.55:1);
+ ox+=Math.sin(t*113.7)*wind;oy+=Math.sin(t*91.3+.7)*wind*.72;
  camera.position.set(cam.pos.x+ox,cam.pos.y+oy,cam.pos.z+oz);
- camera.lookAt(cam.look.x+ox*.4,cam.look.y+oy*.5,cam.look.z+oz*.4);
+ camera.up.set(0,1,0);
+ camera.lookAt(cam.look.x+ox*.42,cam.look.y+oy*.45,cam.look.z+oz*.42);
+ if(Math.abs(cam.roll)>.0002)camera.rotateZ(cam.roll);
  camera.updateProjectionMatrix();
 }
 // initialise camera behind the car
@@ -3804,9 +3961,19 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
   const n=Math.min(16,Math.floor(4+impact*.9));
   for(let i=0;i<n;i++){
    const a=rand()*Math.PI*2,sp=2+rand()*impact*.6;
-   spawnParticle(contactX,car.y+.55+rand()*.4,contactZ,Math.cos(a)*sp+car.vx*.3,1.5+rand()*3.5,Math.sin(a)*sp+car.vz*.3,.35+rand()*.35,.28+rand()*.3,1,.72,.3,9,.8,0,.9);
+   spawnParticle(contactX,car.y+.55+rand()*.4,contactZ,Math.cos(a)*sp+car.vx*.3,1.5+rand()*3.5,Math.sin(a)*sp+car.vz*.3,.34+rand()*.34,.24+rand()*.28,1,.72,.3,9,.8,0,.95,{shape:4,rot:rand()*6.283,spin:(rand()-.5)*4});
   }
-  for(let i=0;i<4;i++)spawnParticle(contactX,car.y+.6,contactZ,(rand()-.5)*3,1+rand()*2,(rand()-.5)*3,1.0+rand()*.6,.5+rand()*.4,.55,.55,.55,-.4,1.4,2.2,.35);
+  // paint flakes, stone chips and tarmac crumbs kicked off the contact point
+  const chipCount=Math.min(10,Math.floor(2+impact*.4));
+  for(let i=0;i<chipCount;i++){
+   const a=rand()*Math.PI*2,sp=1.4+rand()*impact*.55;
+   const stone=rand()<.55;
+   spawnParticle(contactX+(rand()-.5)*.4,car.y+.35+rand()*.35,contactZ+(rand()-.5)*.4,Math.cos(a)*sp+car.vx*.32,1.6+rand()*3.2,Math.sin(a)*sp+car.vz*.32,
+    stone?.08+rand()*.08:.07+rand()*.06,.55+rand()*.5,
+    stone?.42+rand()*.1:.62+rand()*.12,stone?.4+rand()*.08:.14+rand()*.05,stone?.36+rand()*.08:.07+rand()*.03,
+    11,.35,0,.98,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*11,bounce:.34,floor:car.y});
+  }
+  for(let i=0;i<4;i++)spawnParticle(contactX,car.y+.6,contactZ,(rand()-.5)*3,1+rand()*2,(rand()-.5)*3,1.0+rand()*.6,.5+rand()*.4,.55,.55,.55,-.4,1.4,2.2,.35,{shape:0});
   if(impact>5&&typeof playImpactSound==='function')playImpactSound(impact);
  }
  // water edge & bridge parapet barrier: projected impulse + tangential scrape (never a dead stop)
@@ -3864,7 +4031,9 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
   if(rail){
    if(impact>1.2){
     const n=Math.min(10,Math.floor(2+impact*.55));
-    for(let i=0;i<n;i++)spawnParticle(bx+(rand()-.5)*.5,car.y+car.bounce+.35+rand()*.45,bz+(rand()-.5)*.5,car.vx*.55+(rand()-.5)*4,1.2+rand()*3.2,car.vz*.55+(rand()-.5)*4,.14+rand()*.14,.22+rand()*.3,1,.74,.32,8.5,.7,0,.95);
+    for(let i=0;i<n;i++)spawnParticle(bx+(rand()-.5)*.5,car.y+car.bounce+.35+rand()*.45,bz+(rand()-.5)*.5,car.vx*.55+(rand()-.5)*4,1.2+rand()*3.2,car.vz*.55+(rand()-.5)*4,.13+rand()*.13,.2+rand()*.28,1,.74,.32,8.5,.7,0,.95,{shape:4,rot:rand()*6.283,spin:(rand()-.5)*5});
+    // hot metal flecks that bounce and cool on the deck
+    for(let i=0;i<Math.min(4,Math.floor(1+impact*.28));i++)spawnParticle(bx,car.y+.4,bz,car.vx*.4+(rand()-.5)*5,1.4+rand()*2.6,car.vz*.4+(rand()-.5)*5,.055+rand()*.045,.35+rand()*.35,1,.62,.24,12.5,.5,0,.95,{shape:4,rot:rand()*6.283,spin:(rand()-.5)*7,bounce:.3,floor:car.y});
    }
   }else if(spd>4){pendingSpray+=Math.min(12,spd*.62);car.shake=Math.max(car.shake,Math.min(.35,spd*.011));}
  }
@@ -3894,9 +4063,9 @@ function spawnExhaust(mode){
  for(const ex of tips){
   const wx=car.x+fx*(-2.34)+rx*ex,wz=car.z+fz*(-2.34)+rz*ex,wy=car.y+car.bounce+.44;
   if(mode==='pop'){
-   for(let i=0;i<2;i++)spawnParticle(wx,wy,wz,car.vx*.5-fx*(4+rand()*3.5)+(rand()-.5)*.9,.25+rand()*.55,car.vz*.5-fz*(4+rand()*3.5)+(rand()-.5)*.9,.17+rand()*.15,.1+rand()*.13,1,.56+rand()*.2,.16+rand()*.1,-.15,2.8,.5,.95);
+   for(let i=0;i<2;i++)spawnParticle(wx,wy,wz,car.vx*.5-fx*(4+rand()*3.5)+(rand()-.5)*.9,.25+rand()*.55,car.vz*.5-fz*(4+rand()*3.5)+(rand()-.5)*.9,.16+rand()*.14,.09+rand()*.12,1,.56+rand()*.2,.16+rand()*.1,-.15,2.8,.5,.95,{shape:4,rot:rand()*6.283,spin:(rand()-.5)*6});
   }else{
-   spawnParticle(wx,wy,wz,car.vx*.35-fx*(1.2+rand()*1.2)+(rand()-.5)*.35,.45+rand()*.45,car.vz*.35-fz*(1.2+rand()*1.2)+(rand()-.5)*.35,.34+rand()*.22,.55+rand()*.35,.34,.35,.36,-.1,1.7,1.6,.16);
+   spawnParticle(wx,wy,wz,car.vx*.35-fx*(1.2+rand()*1.2)+(rand()-.5)*.35,.45+rand()*.45,car.vz*.35-fz*(1.2+rand()*1.2)+(rand()-.5)*.35,.34+rand()*.22,.55+rand()*.35,.34,.35,.36,-.1,1.7,1.6,.16,{shape:0,fadeIn:6});
   }
  }
  if(mode==='pop')playBackfireSound();
@@ -3965,19 +4134,23 @@ function updateVehicle(dt,time){
  const paved=surf.onRoad&&!surf.dirt;
  const drifting=paved&&((Math.abs(car.slipR)>.20&&spd>6)||(car.wheelSlip>.3&&spd>3)||(driftKey&&spd>7&&Math.abs(car.steerAngle)>.08));
  if(drifting){
-  smokeAcc+=dt*(14+spd*.35);
+  smokeAcc+=dt*(19+spd*.42);
   let guard=0;
-  while(smokeAcc>=1&&guard++<4){
+  while(smokeAcc>=1&&guard++<5){
    smokeAcc-=1;
    const side=rand()<.5?-1:1;
-   const wx=car.x-fx*1.34+rx*side*.86,wz=car.z-fz*1.34+rz*side*.86;
-   spawnParticle(wx,surf.y+.22,wz,car.vx*-.12+(rand()-.5)*1.4,.7+rand()*1.3,car.vz*-.12+(rand()-.5)*1.4,.9+rand()*.55,.7+rand()*.55,.89,.89,.88,-.15,1.5,2.3,.42);
+   const wx=car.x-fx*1.34+rx*side*.86+(rand()-.5)*.28,wz=car.z-fz*1.34+rz*side*.86+(rand()-.5)*.28;
+   const g=rand();
+   const warm=.72+g*.13,cool=.72+g*.14;
+   spawnParticle(wx,surf.y+.16+rand()*.18,wz,car.vx*-.16+(rand()-.5)*2.2,.35+rand()*1.55,car.vz*-.16+(rand()-.5)*2.2,.42+rand()*.52,.5+rand()*.55,warm,cool,cool+.02,-.12,1.9,1.7,.6,{shape:0,fadeIn:12});
+   // shredded rubber granules sprayed off the sliding tyres (visible behind the smoke)
+   if(rand()<.55)spawnParticle(wx,surf.y+.1,wz,car.vx*.25-fx*(2+rand()*3)+(rand()-.5)*2.2,.9+rand()*1.8,car.vz*.25-fz*(2+rand()*3)+(rand()-.5)*2.2,.06+rand()*.06,.5+rand()*.45,.12,.12,.13,11,.35,0,.95,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*13,bounce:.32,floor:surf.y});
   }
   if((car.driftAmount>.55||driftKey)&&spd>13&&time-lastDriftToast>9000){lastDriftToast=time;showToast('انجراف مثالي!',1500);}
  }else smokeAcc=0;
  const dustKind=ginfo.dust||'mud',sliding=Math.abs(car.slipR||0)>.16;
- if(car.offRoad&&spd>3.0){
-  dustAcc+=dt*(4+spd*.4+(sliding?spd*.35:0))*(dustKind==='sand'?1.15:1);
+ if((car.offRoad||car.onDirt)&&spd>3.0){
+  dustAcc+=dt*(4+spd*.4+(sliding?spd*.35:0))*(dustKind==='sand'?1.15:car.onDirt?1.25:1);
   let guard=0;
   while(dustAcc>=1&&guard++<3){
    dustAcc-=1;
@@ -3985,10 +4158,25 @@ function updateVehicle(dt,time){
    const wx=car.x-fx*1.3+rx*side*.86+(rand()-.5)*.5,wz=car.z-fz*1.3+rz*side*.86+(rand()-.5)*.5;
    const base=dustKind==='sand'?[.86,.78,.6]:dustKind==='grass'?[.7,.66,.47]:dustKind==='water'?[.74,.88,.96]:[.62,.48,.34];
    const jitter=()=>(rand()-.5)*.08;
-   spawnParticle(wx,surf.y+.2,wz,car.vx*-.08+(rand()-.5)*1.2-sliding*rx*side*.8,.55+rand()*1.0,car.vz*-.08+(rand()-.5)*1.2-sliding*rz*side*.8,dustKind==='sand'?1.25+rand()*.7:1.0+rand()*.55,.6+rand()*.5,base[0]+jitter(),base[1]+jitter(),base[2]+jitter(),-.1,1.55,2.6,.34);
-   // flung grass clippings & clods on meadow / wet bank
-   if(dustKind==='grass'&&rand()<.5){
-    spawnParticle(wx,surf.y+.1,wz,car.vx*-.05+(rand()-.5)*2.8,1.5+rand()*2.1,car.vz*-.05+(rand()-.5)*2.8,.13+rand()*.12,.42+rand()*.32,.3+rand()*.12,.5+rand()*.16,.13+rand()*.06,7.8,.3,0,.95);
+   const kick=clamp(spd/34,.25,1);
+   spawnParticle(wx,surf.y+.2,wz,car.vx*-.08+(rand()-.5)*1.2-sliding*rx*side*.8,.55+rand()*1.0,car.vz*-.08+(rand()-.5)*1.2-sliding*rz*side*.8,dustKind==='sand'?1.25+rand()*.7:1.0+rand()*.55,.6+rand()*.5,base[0]+jitter(),base[1]+jitter(),base[2]+jitter(),-.1,1.55,2.6,.34,{shape:0,fadeIn:7});
+   const gx=car.vx*(.16+rand()*.2)-fx*(1.2+rand()*2.4)*kick+(rand()-.5)*2.2;
+   const gz=car.vz*(.16+rand()*.2)-fz*(1.2+rand()*2.4)*kick+(rand()-.5)*2.2;
+   if(dustKind==='sand'){
+    // individual sand grains & fine pebbles arcing out from under the tyre, bouncing back onto the beach
+    const gn=rand()<.7?2:1;
+    for(let k=0;k<gn;k++)spawnParticle(wx+(rand()-.5)*.35,surf.y+.06,wz+(rand()-.5)*.35,gx+(rand()-.5)*1.8,.9+rand()*2.4,gz+(rand()-.5)*1.8,.035+rand()*.055,.42+rand()*.5,.92+rand()*.06,.82+rand()*.07,.6+rand()*.08,10.5,.35,0,.96,{shape:3,rot:rand()*6.283,spin:(rand()-.5)*9,bounce:.24,floor:surf.y});
+    if(rand()<.22)spawnParticle(wx,surf.y+.08,wz,gx*.8,1.0+rand()*1.8,gz*.8,.075+rand()*.07,.55+rand()*.4,.74+rand()*.08,.64+rand()*.08,.46+rand()*.08,11.5,.35,0,.97,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*10,bounce:.3,floor:surf.y});
+   }else if(dustKind==='grass'){
+    // flung grass clippings & clods on meadow / wet bank
+    if(rand()<.65){
+     spawnParticle(wx,surf.y+.1,wz,gx*.7+(rand()-.5)*1.4,1.4+rand()*2.2,gz*.7+(rand()-.5)*1.4,.12+rand()*.11,.5+rand()*.45,.28+rand()*.13,.5+rand()*.17,.13+rand()*.06,7.2,.45,0,.96,{shape:2,rot:rand()*6.283,spin:(rand()-.5)*11,bounce:.18,floor:surf.y});
+    }
+    if(rand()<.2)spawnParticle(wx,surf.y+.08,wz,gx*.8,1.2+rand()*1.8,gz*.8,.08+rand()*.08,.5+rand()*.4,.4+rand()*.08,.31+rand()*.07,.2+rand()*.06,10.5,.35,0,.97,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*10,bounce:.28,floor:surf.y});
+   }else{
+    // dirt / mud / water bank: stones, clods and mud flecks
+    if(rand()<.42)spawnParticle(wx,surf.y+.08,wz,gx*.85,1.1+rand()*2.1,gz*.85,.075+rand()*.085,.5+rand()*.42,dustKind==='water'?.55+rand()*.12:.42+rand()*.1,dustKind==='water'?.66+rand()*.1:.34+rand()*.08,dustKind==='water'?.56+rand()*.1:.24+rand()*.07,11,.4,0,.97,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*11,bounce:.32,floor:surf.y});
+    if(dustKind==='water'&&rand()<.5)spawnParticle(wx,surf.y+.1,wz,gx+(rand()-.5)*1.6,1.4+rand()*2.2,gz+(rand()-.5)*1.6,.06+rand()*.07,.45+rand()*.35,.72+rand()*.1,.86+rand()*.08,.94+rand()*.04,9.8,.4,0,.9,{shape:3,bounce:.3,floor:surf.y});
    }
   }
  }else dustAcc=0;
@@ -4038,7 +4226,8 @@ function updateVehicle(dt,time){
   for(let i=0;i<n;i++){
    const side=rand()<.5?-1:1;
    const wx=car.x+fx*1.9+rx*side*(.5+rand()*.6),wz=car.z+fz*1.9+rz*side*(.5+rand()*.6);
-   spawnParticle(wx,seaLevel+.15+rand()*.2,wz,car.vx*.25+rx*side*(1.5+rand()*2.6)+(rand()-.5),3+rand()*4.2,car.vz*.25+rz*side*(1.5+rand()*2.6)+(rand()-.5),.5+rand()*.55,.5+rand()*.35,.78,.92,1.0,9.5,.6,1.1,.85);
+   spawnParticle(wx,seaLevel+.15+rand()*.2,wz,car.vx*.25+rx*side*(1.5+rand()*2.6)+(rand()-.5),3+rand()*4.2,car.vz*.25+rz*side*(1.5+rand()*2.6)+(rand()-.5),.5+rand()*.55,.5+rand()*.35,.78,.92,1.0,9.5,.6,1.1,.85,{shape:0,fadeIn:11});
+   for(let k=0;k<2;k++)spawnParticle(wx+(rand()-.5)*.4,seaLevel+.1+rand()*.25,wz+(rand()-.5)*.4,car.vx*.2+rx*side*(1.2+rand()*3.2),2.4+rand()*4.8,car.vz*.2+rz*side*(1.2+rand()*3.2),.05+rand()*.075,.55+rand()*.5,.8+rand()*.12,.92+rand()*.06,1.0,10.5,.35,0,.92,{shape:3,bounce:.16,floor:seaLevel});
   }
   pendingSpray=0;
  }
@@ -4237,7 +4426,7 @@ async function switchMap(id){
    if(LA)LA.root.visible=id==='la';
    START=id==='la'?LA.start:ROAD_SAMPLES[9];
    zone.dt=false;zone.bridge=false;zone.la=null;
-   resetTransientFX();
+   resetTransientFX();carReflection.markDirty();
    applyMapAtmosphere(id);
    applyMapUI(id);
    resetCar(true);lastKmh=-1;lastSurfaceShown='';lastGripShown=-1;lastState='';
@@ -4263,6 +4452,7 @@ function updateWorld(dt,time){
  if(activeMapId==='la'&&LA)LA.update(dt,time,camera);
  sunLight.position.set(car.x+SUN_OFFSET.x,SUN_OFFSET.y,car.z+SUN_OFFSET.z);
  sunLight.target.position.set(car.x,car.y,car.z);sunLight.target.updateMatrixWorld();
+ carReflection.update(time);
  updateAudio(dt);
 }
 const gameClock=new THREE.Clock();
@@ -4303,6 +4493,6 @@ if(fxBtnEl)fxBtnEl.addEventListener('click',()=>{unlockAudio();setFXEnabled(!fxE
 if(fxPauseBtnEl)fxPauseBtnEl.addEventListener('click',()=>{unlockAudio();setFXEnabled(!fxEnabled,false);});
 applyMapAtmosphere('island');
 showToast('استمتع بالطريق، لا يوجد أحد غيرك هنا.',3600);
-window.__game={scene,camera,renderer,postFX,car,cam,snapCamera,carRoot,colliders,ROAD_SAMPLES,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA}),setFXEnabled,isFXEnabled:()=>fxEnabled};
+window.__game={scene,camera,renderer,postFX,car,cam,carReflection,snapCamera,carRoot,colliders,ROAD_SAMPLES,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA}),setFXEnabled,isFXEnabled:()=>fxEnabled};
 animate();
 if(new URLSearchParams(location.search).get('map')==='la')setTimeout(()=>switchMap('la'),120);
