@@ -1,0 +1,414 @@
+import * as THREE from 'three';
+
+// =====================================================================================
+// MADAR — cinematic post processing
+// 1) HDR scene pass (linear HalfFloat target with depth)
+// 2) Bright-pass + separable gaussian bloom (soft highlight glow / halation)
+// 3) Depth-of-field lens blur focused on the car + radial speed streaks at edge of frame
+// 4) Filmic ACES tone map, white balance, split-tone colour grade, vignette & fine grain
+// A compact, dependency-free pipeline designed to stay fast on phones.
+// =====================================================================================
+
+const VERT = /* glsl */`
+varying vec2 vUv;
+void main(){
+  vUv=uv;
+  gl_Position=vec4(position.xy,0.0,1.0);
+}`;
+
+const BRIGHT_FRAG = /* glsl */`
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D tDiffuse;
+uniform vec2 uTexel;
+uniform float uThreshold;
+uniform float uKnee;
+vec3 brightTap(vec2 uv){
+  vec3 c=texture2D(tDiffuse,uv).rgb;
+  c=min(c,vec3(14.0));
+  float br=max(c.r,max(c.g,c.b));
+  float soft=clamp((br-uThreshold+uKnee)/(2.0*uKnee+1e-4),0.0,1.0);
+  float contrib=max(soft*soft*uKnee,br-uThreshold)/max(br,1e-4);
+  return c*max(contrib,0.0);
+}
+void main(){
+  vec2 d=uTexel*0.75;
+  vec3 c=brightTap(vUv+vec2(-d.x,-d.y))+brightTap(vUv+vec2(d.x,-d.y))
+        +brightTap(vUv+vec2(-d.x,d.y))+brightTap(vUv+vec2(d.x,d.y));
+  gl_FragColor=vec4(c*0.25,1.0);
+}`;
+
+const BLUR_FRAG = /* glsl */`
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D tDiffuse;
+uniform vec2 uStep;
+void main(){
+  vec3 c=texture2D(tDiffuse,vUv).rgb*0.227027;
+  c+=(texture2D(tDiffuse,vUv+uStep*1.384615).rgb+texture2D(tDiffuse,vUv-uStep*1.384615).rgb)*0.316216;
+  c+=(texture2D(tDiffuse,vUv+uStep*3.230769).rgb+texture2D(tDiffuse,vUv-uStep*3.230769).rgb)*0.070270;
+  gl_FragColor=vec4(c,1.0);
+}`;
+
+const COMPOSITE_FRAG = /* glsl */`
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D tScene;
+uniform sampler2D tDepth;
+uniform sampler2D tBloom;
+uniform vec2 uResolution;
+uniform vec2 uBloomTexel;
+uniform float uNear;
+uniform float uFar;
+uniform float uFocus;
+uniform float uFocusRange;
+uniform float uDof;
+uniform float uSpeedBlur;
+uniform float uTime;
+uniform float uBloom;
+uniform float uExposure;
+uniform float uTemp;
+uniform float uTint;
+uniform float uContrast;
+uniform float uSaturation;
+uniform float uVibrance;
+uniform float uLift;
+uniform float uFade;
+uniform float uVignette;
+uniform float uGrain;
+uniform float uChroma;
+uniform vec3 uShadowTint;
+uniform vec3 uHighlightTint;
+
+float linDepth(float d){
+  float z=d*2.0-1.0;
+  return (2.0*uNear*uFar)/max(uFar+uNear-z*(uFar-uNear),1e-4);
+}
+float hash21(vec2 p){
+  p=fract(p*vec2(123.34,456.21));
+  p+=dot(p,p+45.32);
+  return fract(p.x*p.y);
+}
+vec3 RRTAndODTFit(vec3 v){
+  vec3 a=v*(v+0.0245786)-0.000090537;
+  vec3 b=v*(0.983729*v+0.4329510)+0.238081;
+  return a/b;
+}
+vec3 acesFilmic(vec3 color){
+  const mat3 ACESInputMat=mat3(
+    vec3(0.59719,0.07600,0.02840),
+    vec3(0.35458,0.90834,0.13383),
+    vec3(0.04823,0.01566,0.83777));
+  const mat3 ACESOutputMat=mat3(
+    vec3(1.60475,-0.10208,-0.00327),
+    vec3(-0.53108,1.10813,-0.07276),
+    vec3(-0.07367,-0.00605,1.07602));
+  color=ACESInputMat*color;
+  color=RRTAndODTFit(color);
+  color=ACESOutputMat*color;
+  return clamp(color,0.0,1.0);
+}
+vec3 linearToSRGB(vec3 c){
+  vec3 lo=c*12.92;
+  vec3 hi=1.055*pow(max(c,vec3(0.0)),vec3(1.0/2.4))-0.055;
+  return mix(lo,hi,step(vec3(0.0031308),c));
+}
+vec3 sampleSceneCA(vec2 uv,vec2 caOff){
+  vec3 c;
+  c.r=texture2D(tScene,uv+caOff).r;
+  c.g=texture2D(tScene,uv).g;
+  c.b=texture2D(tScene,uv-caOff).b;
+  return c;
+}
+vec3 sampleBloom(vec2 uv){
+  vec3 b=texture2D(tBloom,uv).rgb*0.36;
+  vec2 d=uBloomTexel;
+  b+=(texture2D(tBloom,uv+vec2(d.x,0.0)).rgb+texture2D(tBloom,uv-vec2(d.x,0.0)).rgb
+     +texture2D(tBloom,uv+vec2(0.0,d.y)).rgb+texture2D(tBloom,uv-vec2(0.0,d.y)).rgb)*0.16;
+  return b;
+}
+void main(){
+  vec2 uv=vUv;
+  vec2 centered=uv-0.5;
+  float aspect=uResolution.x/uResolution.y;
+  float r2=dot(centered,centered);
+  // subtle lens chromatic aberration, strongest toward the corners
+  vec2 caOff=centered*r2*uChroma;
+  vec3 sharp=sampleSceneCA(uv,caOff);
+
+  // ---- depth of field: sharp around the car, creamy falloff into distance ----
+  float centerD=linDepth(texture2D(tDepth,uv).x);
+  float coc=smoothstep(uFocus+uFocusRange,uFocus+uFocusRange*3.4,centerD)*uDof;
+  float radius=coc*(uResolution.y/900.0)*2.55;
+  vec3 col=sharp;
+  if(radius>0.06){
+    float rot=hash21(uv*uResolution)*6.2831853;
+    vec3 acc=sharp;float wsum=1.0;
+    for(int i=0;i<TAPS;i++){
+      float fi=float(i)+0.5;
+      float rr=sqrt(fi/float(TAPS))*radius;
+      float a=fi*2.39996323+rot;
+      vec2 suv=uv+vec2(cos(a),sin(a))*rr/uResolution;
+      float sd=linDepth(texture2D(tDepth,suv).x);
+      // keep sharp foreground (e.g. the car) from bleeding into defocused areas
+      float dw=1.0-smoothstep(0.0,1.0,(centerD-sd)/max(centerD*0.32,4.0));
+      acc+=texture2D(tScene,suv).rgb*dw;
+      wsum+=dw;
+    }
+    col=acc/wsum;
+  }
+
+  // ---- radial speed blur toward frame edges while driving fast ----
+  if(uSpeedBlur>0.002){
+    float edge=smoothstep(0.16,0.82,length(centered*vec2(aspect,1.0))*1.32);
+    vec2 dir=centered/vec2(uResolution.x/uResolution.y,1.0);
+    vec2 streak=vec2(dir.x,dir.y)*edge*uSpeedBlur*13.0/uResolution.y;
+    vec3 acc=col;float ws=1.0;
+    for(int i=1;i<=4;i++){
+      float t=float(i)/4.0;
+      acc+=texture2D(tScene,uv+streak*t).rgb*0.72;ws+=0.72;
+      acc+=texture2D(tScene,uv-streak*t*0.72).rgb*0.5;ws+=0.5;
+    }
+    col=mix(col,acc/ws,clamp(edge*uSpeedBlur*0.92,0.0,1.0));
+  }
+
+  // ---- bloom / halation ----
+  col+=sampleBloom(uv)*uBloom;
+
+  // ---- white balance & exposure in linear light ----
+  col*=vec3(1.0+uTemp*0.78,1.0+uTemp*0.08+uTint*0.55,1.0-uTemp*0.82-uTint*0.35);
+  col*=uExposure;
+  col=acesFilmic(col);
+
+  // ---- colour grading in display space ----
+  vec3 c=linearToSRGB(col);
+  c=clamp((c-0.5)*uContrast+0.5,0.0,1.0);
+  float luma=dot(c,vec3(0.2126,0.7152,0.0722));
+  // vibrance: lift muted colours a little more than already-saturated ones
+  c=mix(vec3(luma),c,uSaturation);
+  float mx=max(c.r,max(c.g,c.b)),mn=min(c.r,min(c.g,c.b));
+  c=mix(vec3(luma),c,1.0+uVibrance*(1.0-clamp(mx-mn,0.0,1.0)));
+  // split toning: cool shadows, warm highlights
+  float l2=clamp(dot(c,vec3(0.2126,0.7152,0.0722)),0.0,1.0);
+  float sw=pow(1.0-l2,2.6),hw=pow(l2,2.4);
+  c+=uShadowTint*sw+uHighlightTint*hw;
+  // filmic lift / faded blacks
+  c=c*(1.0-uFade)+uLift*(1.0-smoothstep(0.0,0.42,l2));
+  c=clamp(c,0.0,1.0);
+  // gentle S-curve for punch without crushing
+  c=mix(c,c*c*(3.0-2.0*c),0.10);
+  // vignette (elliptical, soft)
+  vec2 vuv=centered;vuv.x*=mix(aspect,1.0,0.25);
+  float vr=smoothstep(0.34,0.86,length(vuv));
+  c*=1.0-uVignette*vr*vr;
+  // fine animated film grain, mostly in shadows/mids
+  float gr=hash21(uv*uResolution+fract(uTime)*vec2(37.7,19.3))-0.5;
+  c+=gr*uGrain*(1.0-0.55*l2);
+  gl_FragColor=vec4(clamp(c,0.0,1.0),1.0);
+}`;
+
+// Per-map grading presets. Exposure multiplies the atmosphere exposure.
+const GRADES = {
+  island: {
+    exposure: 1.02, temp: 0.030, tint: -0.004,
+    contrast: 1.075, saturation: 1.085, vibrance: 0.22,
+    lift: 0.022, fade: 0.012,
+    shadowTint: [-0.014, 0.008, 0.030], highlightTint: [0.032, 0.016, -0.010],
+    bloom: 0.42, bloomThreshold: 0.92, bloomKnee: 0.55,
+    vignette: 0.27, grain: 0.024, chroma: 0.0022,
+    dof: 1.0, focusRange: 11.0
+  },
+  la: {
+    exposure: 1.03, temp: 0.068, tint: -0.006,
+    contrast: 1.095, saturation: 1.10, vibrance: 0.26,
+    lift: 0.016, fade: 0.016,
+    shadowTint: [-0.020, 0.008, 0.036], highlightTint: [0.040, 0.021, -0.013],
+    bloom: 0.46, bloomThreshold: 0.90, bloomKnee: 0.55,
+    vignette: 0.29, grain: 0.022, chroma: 0.0026,
+    dof: 1.08, focusRange: 11.0
+  }
+};
+
+export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixelRatio=1 } = {}) {
+  const gl = renderer.getContext();
+  const isWebGL2 = renderer.capabilities.isWebGL2;
+  const hdrOK = isWebGL2 && (renderer.extensions.has('EXT_color_buffer_half_float') || renderer.extensions.has('EXT_color_buffer_float'));
+  const colorType = hdrOK ? THREE.HalfFloatType : THREE.UnsignedByteType;
+  const maxSamples = isMobile ? 0 : Math.min(4, renderer.capabilities.maxSamples || 0);
+
+  const quadGeo = new THREE.PlaneGeometry(2, 2);
+  const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const quadScene = new THREE.Scene();
+  const quad = new THREE.Mesh(quadGeo, null);
+  quad.frustumCulled = false;
+  quadScene.add(quad);
+
+  const baseMatOpts = { depthTest: false, depthWrite: false, toneMapped: false, vertexColors: false };
+  const brightMat = new THREE.ShaderMaterial({
+    ...baseMatOpts, vertexShader: VERT, fragmentShader: BRIGHT_FRAG,
+    uniforms: {
+      tDiffuse: { value: null }, uTexel: { value: new THREE.Vector2() },
+      uThreshold: { value: 0.9 }, uKnee: { value: 0.55 }
+    }
+  });
+  const blurMat = new THREE.ShaderMaterial({
+    ...baseMatOpts, vertexShader: VERT, fragmentShader: BLUR_FRAG,
+    uniforms: { tDiffuse: { value: null }, uStep: { value: new THREE.Vector2() } }
+  });
+  const compositeMat = new THREE.ShaderMaterial({
+    ...baseMatOpts, vertexShader: VERT, fragmentShader: COMPOSITE_FRAG,
+    defines: { TAPS: isMobile ? 8 : 14 },
+    uniforms: {
+      tScene: { value: null }, tDepth: { value: null }, tBloom: { value: null },
+      uResolution: { value: new THREE.Vector2(1, 1) },
+      uBloomTexel: { value: new THREE.Vector2(1, 1) },
+      uNear: { value: 0.1 }, uFar: { value: 1700 },
+      uFocus: { value: 9 }, uFocusRange: { value: 11 },
+      uDof: { value: 1 }, uSpeedBlur: { value: 0 },
+      uTime: { value: 0 },
+      uBloom: { value: 0.42 },
+      uExposure: { value: 1.02 }, uTemp: { value: 0.03 }, uTint: { value: 0 },
+      uContrast: { value: 1.05 }, uSaturation: { value: 1.08 }, uVibrance: { value: 0.2 },
+      uLift: { value: 0.02 }, uFade: { value: 0.01 },
+      uVignette: { value: 0.27 }, uGrain: { value: 0.022 }, uChroma: { value: 0.002 },
+      uShadowTint: { value: new THREE.Vector3(-0.014, 0.008, 0.03) },
+      uHighlightTint: { value: new THREE.Vector3(0.03, 0.016, -0.01) }
+    }
+  });
+
+  const sceneRT = new THREE.WebGLRenderTarget(1, 1, {
+    type: colorType, format: THREE.RGBAFormat, depthBuffer: true,
+    minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+    stencilBuffer: false, samples: maxSamples
+  });
+  const depthTex = new THREE.DepthTexture(1, 1);
+  depthTex.type = THREE.UnsignedIntType;
+  depthTex.format = THREE.DepthFormat;
+  depthTex.minFilter = THREE.NearestFilter;
+  depthTex.magFilter = THREE.NearestFilter;
+  sceneRT.depthTexture = depthTex;
+
+  const bloomOpts = {
+    type: colorType, format: THREE.RGBAFormat, depthBuffer: false,
+    minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+    stencilBuffer: false, samples: 0
+  };
+  const bloomA = new THREE.WebGLRenderTarget(1, 1, bloomOpts);
+  const bloomB = new THREE.WebGLRenderTarget(1, 1, bloomOpts);
+
+  let pixelW = 1, pixelH = 1, bloomW = 1, bloomH = 1;
+  let enabled = true;
+  let gradeName = 'island';
+  let gradeExposure = 1.0;
+
+  function applyGradeUniforms() {
+    const g = GRADES[gradeName] || GRADES.island;
+    const u = compositeMat.uniforms;
+    u.uExposure.value = g.exposure * gradeExposure;
+    u.uTemp.value = g.temp; u.uTint.value = g.tint;
+    u.uContrast.value = g.contrast; u.uSaturation.value = g.saturation; u.uVibrance.value = g.vibrance;
+    u.uLift.value = g.lift; u.uFade.value = g.fade;
+    u.uShadowTint.value.fromArray(g.shadowTint);
+    u.uHighlightTint.value.fromArray(g.highlightTint);
+    u.uBloom.value = g.bloom;
+    u.uVignette.value = g.vignette; u.uGrain.value = g.grain; u.uChroma.value = g.chroma;
+    u.uDof.value = g.dof; u.uFocusRange.value = g.focusRange;
+    brightMat.uniforms.uThreshold.value = g.bloomThreshold;
+    brightMat.uniforms.uKnee.value = g.bloomKnee;
+  }
+
+  function setGrade(name, exposure = 1.0) {
+    if (GRADES[name]) gradeName = name;
+    gradeExposure = exposure;
+    applyGradeUniforms();
+  }
+
+  function setSize(w, h, pr) {
+    const dpr = pr || renderer.getPixelRatio();
+    pixelW = Math.max(2, Math.floor(w * dpr));
+    pixelH = Math.max(2, Math.floor(h * dpr));
+    bloomW = Math.max(2, Math.floor(pixelW * 0.5));
+    bloomH = Math.max(2, Math.floor(pixelH * 0.5));
+    sceneRT.setSize(pixelW, pixelH);
+    bloomA.setSize(bloomW, bloomH);
+    bloomB.setSize(bloomW, bloomH);
+    compositeMat.uniforms.uResolution.value.set(pixelW, pixelH);
+    compositeMat.uniforms.uBloomTexel.value.set(1 / bloomW, 1 / bloomH);
+    brightMat.uniforms.uTexel.value.set(1 / pixelW, 1 / pixelH);
+  }
+
+  // ---- passes ----
+  function drawQuad(mat, target) {
+    quad.material = mat;
+    renderer.setRenderTarget(target);
+    renderer.render(quadScene, quadCam);
+  }
+  const _size = new THREE.Vector2();
+
+  function render(scene, camera, state = {}) {
+    if (!enabled) {
+      renderer.setRenderTarget(null);
+      renderer.render(scene, camera);
+      return;
+    }
+    // 1) scene -> linear HDR target (tone mapping is skipped automatically for render targets)
+    renderer.setRenderTarget(sceneRT);
+    renderer.clear();
+    renderer.render(scene, camera);
+
+    // 2) bright pass + blur pyramid at half resolution
+    brightMat.uniforms.tDiffuse.value = sceneRT.texture;
+    drawQuad(brightMat, bloomA);
+    const bw = 1 / bloomW, bh = 1 / bloomH;
+    blurMat.uniforms.tDiffuse.value = bloomA.texture;
+    blurMat.uniforms.uStep.value.set(bw * 1.0, 0);
+    drawQuad(blurMat, bloomB);
+    blurMat.uniforms.tDiffuse.value = bloomB.texture;
+    blurMat.uniforms.uStep.value.set(0, bh * 1.0);
+    drawQuad(blurMat, bloomA);
+    if (!isMobile) {
+      // second, wider pass gives a softer cinematic halation
+      blurMat.uniforms.tDiffuse.value = bloomA.texture;
+      blurMat.uniforms.uStep.value.set(bw * 2.2, 0);
+      drawQuad(blurMat, bloomB);
+      blurMat.uniforms.tDiffuse.value = bloomB.texture;
+      blurMat.uniforms.uStep.value.set(0, bh * 2.2);
+      drawQuad(blurMat, bloomA);
+    }
+
+    // 3) composite to screen
+    const u = compositeMat.uniforms;
+    u.tScene.value = sceneRT.texture;
+    u.tDepth.value = depthTex;
+    u.tBloom.value = bloomA.texture;
+    u.uNear.value = camera.near;
+    u.uFar.value = camera.far;
+    if (state.focus !== undefined) u.uFocus.value = state.focus;
+    u.uSpeedBlur.value = state.speed01 !== undefined ? state.speed01 * state.speed01 : 0;
+    u.uTime.value = state.time || 0;
+    drawQuad(compositeMat, null);
+  }
+
+  function setEnabled(v) {
+    enabled = !!v;
+    renderer.setRenderTarget(null);
+  }
+
+  applyGradeUniforms();
+  setSize(width, height, pixelRatio);
+
+  // release the HDR target if the GL context is lost (three will re-init on restore)
+  return {
+    render, setSize, setGrade, setEnabled,
+    get enabled() { return enabled; },
+    get grade() { return gradeName; },
+    get hdr() { return hdrOK; },
+    get samples() { return maxSamples; },
+    uniforms: compositeMat.uniforms,
+    targets: { sceneRT, bloomA, bloomB },
+    dispose() {
+      sceneRT.dispose(); bloomA.dispose(); bloomB.dispose(); depthTex.dispose();
+      quadGeo.dispose(); brightMat.dispose(); blurMat.dispose(); compositeMat.dispose();
+    }
+  };
+}

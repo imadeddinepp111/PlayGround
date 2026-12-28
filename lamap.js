@@ -349,10 +349,11 @@ export function buildLosAngelesWorld(ctx){
  MAT.dirt.laDirt=true;
  // Material keys are bucket names; road buckets use the same names as MAT above.
  MAT.sidewalk=new THREE.MeshStandardMaterial({map:TEX.sidewalk,vertexColors:true,roughness:.92,metalness:0,envMapIntensity:.2});
- MAT.glass=new THREE.MeshStandardMaterial({map:TEX.glass,vertexColors:true,roughness:.22,metalness:.55,envMapIntensity:1.05});
- MAT.office=new THREE.MeshStandardMaterial({map:TEX.office,vertexColors:true,roughness:.82,metalness:.04,envMapIntensity:.3});
- MAT.resid=new THREE.MeshStandardMaterial({map:TEX.resid,vertexColors:true,roughness:.88,metalness:0,envMapIntensity:.22});
- MAT.indus=new THREE.MeshStandardMaterial({map:TEX.indus,vertexColors:true,roughness:.74,metalness:.14,envMapIntensity:.3});
+ // roughness maps reuse the facade maps: dark window panes become glossy while pale walls stay matte
+ MAT.glass=new THREE.MeshStandardMaterial({map:TEX.glass,roughnessMap:TEX.glass,vertexColors:true,roughness:.62,metalness:.5,envMapIntensity:1.35});
+ MAT.office=new THREE.MeshStandardMaterial({map:TEX.office,roughnessMap:TEX.office,vertexColors:true,roughness:.94,metalness:.06,envMapIntensity:.42});
+ MAT.resid=new THREE.MeshStandardMaterial({map:TEX.resid,roughnessMap:TEX.resid,vertexColors:true,roughness:.94,metalness:.02,envMapIntensity:.3});
+ MAT.indus=new THREE.MeshStandardMaterial({map:TEX.indus,roughnessMap:TEX.indus,vertexColors:true,roughness:.82,metalness:.18,envMapIntensity:.36});
  MAT.runway=new THREE.MeshStandardMaterial({map:TEX.runway,vertexColors:true,roughness:.85,metalness:0,envMapIntensity:.28});
  MAT.container=new THREE.MeshStandardMaterial({map:TEX.container,vertexColors:true,roughness:.7,metalness:.2,envMapIntensity:.3});
  const flatMat=(color,rough=.9,metal=0,extra={})=>new THREE.MeshStandardMaterial({color:0xffffff,vertexColors:true,roughness:rough,metalness:metal,envMapIntensity:.25,...extra});
@@ -1144,6 +1145,46 @@ export function buildLosAngelesWorld(ctx){
    const ug=new THREE.BoxGeometry(rw,rh,rd);ug.translate((rand()-.5)*w*.22,h+.55+rh/2,(rand()-.5)*d*.22);
    if(rot)ug.rotateY(rot);ug.translate(x,y,z);
    put('roof',ug,0x6f6b63);
+  }
+  // ---------- rooftop detail: HVAC units, vents, skylights & the odd water tank ----------
+  if(opts.units!==false&&h>=4.2){
+   const roofTop=h+.55;
+   const acCount=family==='indus'?2:(rand()<.62?1+(rand()<.3?1:0):0);
+   for(let k=0;k<acCount;k++){
+    const rw=Math.min(Math.max(1.0,w*.32),1.3+rand()*1.8);
+    const rd=Math.min(Math.max(.9,d*.26),1.0+rand()*1.8);
+    const rh=.42+rand()*.72;
+    const ax=(rand()-.5)*Math.max(.1,w-rw-.9),az=(rand()-.5)*Math.max(.1,d-rd-.9);
+    const ug=new THREE.BoxGeometry(rw,rh,rd);
+    ug.translate(ax,roofTop+rh/2,az);
+    if(rot)ug.rotateY(rot);ug.translate(x,y,z);
+    put('roof',ug,k%2?0x9c9a90:0x7c8082);
+    if(rh>.7){ // fan cowl
+     const vg=new THREE.CylinderGeometry(.26,.32,.16,6);vg.translate(ax,roofTop+rh+.08,az);
+     if(rot)vg.rotateY(rot);vg.translate(x,y,z);
+     put('metal',vg,0x565d61);
+    }
+   }
+   if(family==='resid'&&h<15&&rand()<.16){
+    const tx=(rand()-.5)*Math.max(.1,w-2.2),tz=(rand()-.5)*Math.max(.1,d-2.2),th=1.15+rand()*.65,tr=.62+rand()*.2;
+    const tank=new THREE.CylinderGeometry(tr,tr,th,8);tank.translate(tx,roofTop+th/2+.42,tz);
+    if(rot)tank.rotateY(rot);tank.translate(x,y,z);
+    put('solid',tank,rand()<.5?0x8a6b4d:0x77756e);
+    const cap=new THREE.ConeGeometry(tr+.08,.42,8);cap.translate(tx,roofTop+th+.6,tz);
+    if(rot)cap.rotateY(rot);cap.translate(x,y,z);
+    put('roof',cap,0x5e5c56);
+    for(const [lx,lz] of [[-tr*.55,-tr*.55],[tr*.55,-tr*.55],[-tr*.55,tr*.55],[tr*.55,tr*.55]]){
+     const leg=new THREE.BoxGeometry(.09,.46,.09);leg.translate(tx+lx,roofTop+.23,tz+lz);
+     if(rot)leg.rotateY(rot);leg.translate(x,y,z);
+     put('metal',leg,0x4d5254);
+    }
+   } else if((family==='office'||family==='glass')&&rand()<.35){
+    const sw=Math.min(w*.34,2.0+rand()*1.6),sd=Math.min(d*.22,.8+rand()*1.2);
+    const sx=(rand()-.5)*Math.max(.1,w-sw-1.0),sz=(rand()-.5)*Math.max(.1,d-sd-1.0);
+    const sg=new THREE.BoxGeometry(sw,.28,sd);sg.translate(sx,roofTop+.14,sz);
+    if(rot)sg.rotateY(rot);sg.translate(x,y,z);
+    put('glow',sg,0x9fb4bd);
+   }
   }
   if(opts.spire){
    cyl('metal',.18,.36,opts.spire,6,x,y+h+opts.spire/2,z,opts.spireColor||0x9aa3aa);
@@ -2214,7 +2255,7 @@ export function buildLosAngelesWorld(ctx){
   while(hi-lo>1){const m=(lo+hi)>>1;if(S[m].s<s)lo=m;else hi=m;}
   const a=S[lo],b=S[hi],t=clamp((s-a.s)/((b.s-a.s)||1),0,1);
   let tx=a.tx+(b.tx-a.tx)*t,tz=a.tz+(b.tz-a.tz)*t;const tl=Math.hypot(tx,tz)||1;tx/=tl;tz/=tl;
-  return {x:a.x+(b.x-a.x)*t,z:a.z+(b.z-a.z)*t,y:a.y+(b.y-a.y)*t,tx,tz};
+  return {x:a.x+(b.x-a.x)*t,z:a.z+(b.z-a.z)*t,y:a.y+(b.y-a.y)*t,tx,tz,nx:-tz,nz:tx};
  }
  function pickTint(arr){return arr[Math.floor(rand()*arr.length)];}
  const STYLES={
@@ -2313,6 +2354,178 @@ export function buildLosAngelesWorld(ctx){
  for(const road of ROADS){
   if(road.def.auto)addFrontage(road,1,false);
   else if(FRONTAGE_IDS.has(road.def.id))addFrontage(road,road.def.cls==='highway'?.85:.95,true);
+ }
+
+ // =====================================================================================
+ // 8b. ORIGINAL STREET LIFE — parked cars, lamp posts, signals, hydrants, benches & shelters
+ // =====================================================================================
+ {
+  const pickCap=(arr,cap)=>{if(arr.length<=cap)return arr;const out=[],st=arr.length/cap;for(let i=0;i<cap;i++)out.push(arr[Math.floor(i*st)]);return out;};
+  const CAR_COLS=[0xb9bcc0,0x23272c,0x8d2f2a,0x29425f,0xc7c1b2,0x4d5c52,0xd0c19c,0x606d76,0x922326,0x1b1d20,0x3d6a8a,0xe2ddd2];
+
+  // ---- original low-poly parked cars (generic sedans & crossovers, no branded shapes) ----
+  const carSpots=[];
+  for(const road of ROADS){
+   const cls=road.def.cls;
+   if(!(cls==='street'||cls==='arterial'||cls==='highway'))continue;
+   const total=road.S[road.S.length-1].s;
+   const spacing=cls==='street'?31:35;
+   for(const side of [-1,1]){
+    let s=7+rand()*12;
+    while(s<total-7){
+     const smp=sampleRoadAt(road,s);
+     s+=spacing*(.72+rand()*.6);
+     if(rand()>(cls==='street'?.42:.5))continue;
+     const off=road.hw-(cls==='street'?1.12:1.35);
+     if(off<2.2)continue;
+     const px=smp.x+smp.nx*side*off,pz=smp.z+smp.nz*side*off;
+     if(Math.hypot(px+392,pz-50.4)<26)continue;
+     const q=roadQuery(px,pz);
+     if(!q||q.road!==road.def||q.cls==='freeway'||q.bridgeW>.06)continue;
+     if(q.dist<off-.6||q.dist>off+.6)continue;
+     if(inReserved(px,pz,1.6))continue;
+     if(Math.abs(px)>660||Math.abs(pz)>620)continue;
+     const heading=Math.atan2(smp.tx,smp.tz)+(side>0?Math.PI:0)+(rand()-.5)*.05;
+     carSpots.push({x:px,y:q.y,z:pz,heading,suv:rand()<.38});
+    }
+   }
+  }
+  for(const spot of pickCap(carSpots,lowSpec?62:165)){
+   const {x,y,z,heading}=spot,suv=spot.suv;
+   const paint=pickTint(CAR_COLS);
+   const W=suv?1.84:1.76,L=suv?4.5:4.28;
+   const bodyBottom=suv?.44:.36,bodyH=suv?.6:.48,bodyTop=bodyBottom+bodyH,bodyMid=bodyBottom+bodyH/2;
+   const cabH=suv?.64:.5,cabL=L*(suv?.54:.46),cabZ=-.2,cabTop=bodyTop+cabH;
+   const addL=(bucket,geo,hex)=>{geo.rotateY(heading);geo.translate(x,y+.02,z);put(bucket,geo,hex);};
+   const lb=(w,h,d,lx,ly,lz)=>new THREE.BoxGeometry(w,h,d).translate(lx,ly,lz);
+   // underbody & dark rocker
+   addL('solid',lb(W*.94,.24,L*.95,0,.45,0),0x15181b);
+   // body shell, hood & boot deck
+   addL('metal',lb(W,bodyH,L,0,bodyMid,0),paint);
+   addL('metal',lb(W*.94,.13,L*.27,0,bodyTop+.03,L*.335),paint);
+   addL('metal',lb(W*.94,.11,L*.2,0,bodyTop+.02,-L*.38),paint);
+   // greenhouse (dark reflective glazing) + painted roof + pillars
+   addL('metal',lb(W*.83,cabH,cabL,0,bodyTop+cabH/2+.05,cabZ),0x17242d);
+   addL('metal',lb(W*.87,.1,cabL*.95,0,cabTop+.08,cabZ),paint);
+   for(const sx of [-1,1])for(const sz of [-1,1]){
+    addL('metal',lb(.1,cabH+.06,.13,sx*W*.4,bodyTop+cabH/2+.05,cabZ+sz*cabL*.44),paint);
+   }
+   // bumpers, plates & lamps
+   addL('solid',lb(W*.97,.18,.16,0,bodyBottom+.14,L/2+.02),0x1b2023);
+   addL('solid',lb(W*.97,.18,.16,0,bodyBottom+.14,-L/2-.02),0x1b2023);
+   addL('solid',lb(.5,.14,.04,0,bodyBottom+.2,-L/2-.11),0xd8d4c8);
+   for(const sx of [-1,1]){
+    addL('solid',lb(.36,.13,.07,sx*W*.31,bodyTop-.1,L/2+.02),0xf2ead4);
+    addL('solid',lb(.36,.12,.07,sx*W*.31,bodyTop-.11,-L/2-.02),0xa53128);
+    if(!lowSpec)addL('metal',lb(.15,.09,.2,sx*(W/2+.07),bodyTop+.14,cabZ+cabL*.4),paint);
+   }
+   // wheels: tyres + rims
+   const wr=suv?.36:.33, ww=.23;
+   for(const sx of [-1,1])for(const sz of [-1,1]){
+    const wg=new THREE.CylinderGeometry(wr,wr,ww,8);wg.rotateZ(Math.PI/2);wg.translate(sx*(W/2-.02),wr,.0);
+    const wz=sz*L*.305;wg.translate(0,0,wz);addL('solid',wg,0x101214);
+    if(!lowSpec){
+     const hg=new THREE.CylinderGeometry(wr*.48,wr*.48,ww+.03,7);hg.rotateZ(Math.PI/2);hg.translate(sx*(W/2-.015),wr,wz);addL('metal',hg,0xb3babe);
+    }
+   }
+   addBoxCollider(x,z,W/2+.12,L/2+.16,heading);
+   reserve(x,z,W/2+.55,L/2+.75,heading);
+  }
+  // sparse kerbside EV chargers / hydrants / bins / benches / bus shelters
+  const propSpots=[];
+  for(const road of ROADS){
+   const cls=road.def.cls;
+   if(!(cls==='street'||cls==='arterial'||cls==='highway'))continue;
+   const total=road.S[road.S.length-1].s;
+   for(const side of [-1,1]){
+    let s=14+rand()*22;
+    while(s<total-10){
+     const smp=sampleRoadAt(road,s);
+     s+=62+rand()*38;
+     if(rand()<.35)continue;
+     const off=road.hw+.82;
+     const px=smp.x+smp.nx*side*off,pz=smp.z+smp.nz*side*off;
+     const q=roadQuery(px,pz);
+     if(!q||q.road!==road.def||q.bridgeW>.06)continue;
+     if(inReserved(px,pz,.5))continue;
+     const kind=districtKind(px,pz);
+     if(cls==='highway'&&kind!=='sm'&&kind!=='longbeach'&&rand()<.7)continue;
+     const r=rand();
+     const type=r<.26?'hydrant':r<.56?'bin':r<.9?'bench':'shelter';
+     propSpots.push({x:px,y:smp.y+.16,z:pz,type,tx:smp.tx,tz:smp.tz,side,nx:smp.nx,nz:smp.nz});
+    }
+   }
+  }
+  for(const p of pickCap(propSpots,lowSpec?56:150)){
+   const ry=Math.atan2(p.tx,p.tz),ox=p.nx*p.side,oz=p.nz*p.side;
+   if(p.type==='hydrant'){
+    const col=rand()<.55?0xc9a33a:0xb54a33;
+    cyl('solid',.1,.14,.58,7,p.x,p.y+.3,p.z,col);
+    cyl('solid',.16,.16,.12,7,p.x,p.y+.64,p.z,col);
+    box('solid',.44,.1,.11,p.x,p.y+.42,p.z,0xd8b34a,ry);
+   }else if(p.type==='bin'){
+    const col=rand()<.5?0x314a3e:0x37424a;
+    cyl('solid',.31,.27,.84,8,p.x,p.y+.44,p.z,col);
+    cyl('metal',.34,.34,.09,8,p.x,p.y+.9,p.z,0x232c2f);
+   }else if(p.type==='bench'){
+    const bx=p.x+ox*.35,bz=p.z+oz*.35;
+    box('wood',2.3,.11,.62,bx,p.y+.52,bz,0x8a6b4a,ry);
+    box('wood',2.3,.44,.1,bx+ox*.3,p.y+.86,bz+oz*.3,0x7a5d40,ry);
+    for(const s of [-1,1]){
+     box('metal',.09,.5,.58,bx+p.tx*1.0*s,p.y+.27,bz+p.tz*1.0*s,0x394347,ry);
+    }
+   }else{
+    // bus shelter: steel frame, roof, glass windbreak, bench & route sign
+    const bx=p.x+ox*.42,bz=p.z+oz*.42;
+    for(const sx of [-1,1])for(const sz of [-1,1]){
+     const lx=bx+p.tx*sx*1.9+ox*sz*.62,lz=bz+p.tz*sx*1.9+oz*sz*.62;
+     box('metal',.1,2.35,.1,lx,p.y+1.18,lz,0x3d474d,ry);
+    }
+    box('metal',4.25,.14,1.65,bx,p.y+2.42,bz,0x77838a,ry);
+    box('solid',3.8,.12,.08,bx+ox*.72,p.y+1.72,bz+oz*.72,0xb9d1d9,ry);
+    box('solid',3.8,.12,.08,bx+ox*.72,p.y+1.08,bz+oz*.72,0xb9d1d9,ry);
+    box('wood',3.2,.1,.52,bx+ox*.36,p.y+.5,bz+oz*.36,0x8a6b4a,ry);
+    box('metal',.09,.5,.42,bx+ox*.36+p.tx*1.2,p.y+.25,bz+oz*.36+p.tz*1.2,0x394347,ry);
+    box('metal',.09,.5,.42,bx+ox*.36-p.tx*1.2,p.y+.25,bz+oz*.36-p.tz*1.2,0x394347,ry);
+    box('metal',.08,2.7,.08,bx+p.tx*2.25+ox*.6,p.y+1.35,bz+p.tz*2.25+oz*.6,0x4a555b,ry);
+    box('solid',.1,.42,.62,bx+p.tx*2.25+ox*.6,p.y+2.62,bz+p.tz*2.25+oz*.6,0x2f6f8f,ry);
+   }
+  }
+  // ---- street lighting: slim tapered poles with curved arms & warm LED luminaires ----
+  const lampSpots=[];
+  for(const road of ROADS){
+   const cls=road.def.cls;
+   if(!(cls==='freeway'||cls==='highway'||cls==='arterial'||cls==='street'))continue;
+   const total=road.S[road.S.length-1].s;
+   const spacing=cls==='freeway'?52:cls==='highway'?44:cls==='arterial'?40:48;
+   for(const side of [-1,1]){
+    let s=cls==='street'?18+rand()*10:10+rand()*12;
+    while(s<total-8){
+     const smp=sampleRoadAt(road,s);
+     s+=spacing*(.85+rand()*.3);
+     const off=road.hw+(cls==='freeway'?1.75:cls==='highway'?1.15:.62);
+     const px=smp.x+smp.nx*side*off,pz=smp.z+smp.nz*side*off;
+     const q=roadQuery(px,pz);
+     if(!q||q.road!==road.def||q.bridgeW>.06)continue;
+     if(q.dist<off-.7||q.dist>off+.7)continue;
+     if(inReserved(px,pz,.45))continue;
+     if(Math.abs(px)>660||Math.abs(pz)>620)continue;
+     lampSpots.push({x:px,y:smp.y+(cls==='freeway'?.02:.16),z:pz,nx:smp.nx*side,nz:smp.nz*side,cls});
+    }
+   }
+  }
+  for(const l of pickCap(lampSpots,lowSpec?150:400)){
+   const {x,y,z,nx,nz}=l;
+   const tall=l.cls==='freeway'||l.cls==='highway'?9.2:7.3,armLen=l.cls==='freeway'||l.cls==='highway'?2.7:2.0;
+   const ry=Math.atan2(-nz,nx);
+   cyl('metal',.3,.42,.5,7,x,y+.25,z,0x3b4449);
+   cyl('metal',.075,.14,tall,6,x,y+tall/2,z,0x3d464b);
+   const ex=x-nx*armLen,ez=z-nz*armLen,ey=y+tall+.38;
+   tubeBetween('metal',x,y+tall-.1,z,x-nx*armLen*.58,y+tall+.42,z-nz*armLen*.58,.075,0x3d464b,5);
+   tubeBetween('metal',x-nx*armLen*.58,y+tall+.42,z-nz*armLen*.58,ex,ey,ez,.06,0x3d464b,5);
+   box('metal',.92,.15,.36,ex,ey+.02,ez,0x2c3438,ry);
+   box('glow',.68,.045,.23,ex,ey-.07,ez,0xffedc2,ry);
+  }
  }
 
  // =====================================================================================

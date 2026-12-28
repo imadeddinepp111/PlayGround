@@ -3,6 +3,7 @@ import { Water } from 'three/addons/objects/Water.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildLosAngelesWorld } from './lamap.js';
+import { createPostFX } from './postfx.js';
 
 let activeMapId='island',LA=null;
 const canvas=document.querySelector('#world');
@@ -23,6 +24,7 @@ const FOG_COLOR=0xb9d2e6;
 scene.background=new THREE.Color(FOG_COLOR);
 scene.fog=new THREE.FogExp2(FOG_COLOR,.00058);
 const camera=new THREE.PerspectiveCamera(56,innerWidth/innerHeight,.1,1700);
+const postFX=createPostFX(renderer,{isMobile,width:innerWidth,height:innerHeight,pixelRatio:renderer.getPixelRatio()});
 const clock=new THREE.Clock();
 const clamp=THREE.MathUtils.clamp;
 const mix=(a,b,t)=>a+(b-a)*t;
@@ -3473,6 +3475,7 @@ addEventListener('keydown',e=>{
  else if(e.code==='KeyP'||e.code==='Escape')setPaused(!paused);
  else if(e.code==='KeyR')resetCar();
  else if(e.code==='KeyM')switchMap(activeMapId==='island'?'la':'island');
+ else if(e.code==='KeyF')setFXEnabled(!fxEnabled);
 });
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('blur',()=>{keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;});
@@ -3507,6 +3510,7 @@ function onViewportChange(){
  const cap=(rootEl.classList.contains('touch')&&innerWidth>innerHeight)?1.45:1.7;
  renderer.setPixelRatio(Math.min(devicePixelRatio,cap));
  renderer.setSize(innerWidth,innerHeight);
+ postFX.setSize(innerWidth,innerHeight,renderer.getPixelRatio());
  camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
  pMat.uniforms.uPixelRatio.value=renderer.getPixelRatio();
 }
@@ -4156,25 +4160,31 @@ function drawMinimap(){
 // ===== Map switcher: جزيرة السكون ⇄ لوس أنجلوس =====
 const MAP_UI={
  island:{
-  page:'مَدَار | قيادة حرة',btn:'جزيرة السكون',locA:'طريق الساحل الغربي',locB:'جزيرة السكون',
+  page:'مَدَار | قيادة حرة',btn:'لوس أنجلوس',locA:'طريق الساحل الغربي',locB:'جزيرة السكون',
   weatherT:'24°',weatherN:'غائم جزئياً',eyebrow:'استكشف على راحتك <i></i>',
   title:'الطريق <em>لك.</em>',text:'لا وجهة، لا توقيت. فقط أنت والطريق المفتوح.',
-  metaA:'⌖ &nbsp; ١٢.٨ كم من الساحل',metaB:'وقت مثالي للقيادة',roadT:'الساحل الغربي',roadS:'طريق بانورامي · ١٨ كم'
+  metaA:'⌖ &nbsp; ١٢.٨ كم من الساحل',metaB:'وقت مثالي للقيادة',roadT:'الساحل الغربي',roadS:'طريق بانورامي · ١٨ كم',
+  switchTitle:'انتقل إلى لوس أنجلوس (M)',enter:'ادخل لوس أنجلوس',enterSub:'خريطة كاملة: من المحيط إلى الداون تاون',
+  enterAria:'ادخل خريطة لوس أنجلوس'
  },
  la:{
-  page:'مَدَار | لوس أنجلوس',btn:'لوس أنجلوس',locA:'لوس أنجلوس، كاليفورنيا',locB:'الخريطة الكاملة',
+  page:'مَدَار | لوس أنجلوس',btn:'جزيرة السكون',locA:'لوس أنجلوس، كاليفورنيا',locB:'الخريطة الكاملة',
   weatherT:'26°',weatherN:'مشمس وضباب ساحلي',eyebrow:'مدينة الملائكة بانتظارك <i></i>',
   title:'المدينة <em>لك.</em>',text:'من كرنفال سانتا مونيكا إلى أضواء الداون تاون، ومن هوليوود إلى ميناء لونغ بيتش — الطريق كله أمامك.',
-  metaA:'⌖ &nbsp; ٥ طرق سريعة · ١٤٠ كم طرق',metaB:'غروب المحيط الهادئ',roadT:'لوس أنجلوس',roadS:'من المحيط إلى الداون تاون · خريطة كاملة'
+  metaA:'⌖ &nbsp; ٥ طرق سريعة · ١٤٠ كم طرق',metaB:'غروب المحيط الهادئ',roadT:'لوس أنجلوس',roadS:'من المحيط إلى الداون تاون · خريطة كاملة',
+  switchTitle:'العودة إلى جزيرة السكون (M)',enter:'عد إلى جزيرة السكون',enterSub:'طريق ساحلي هادئ بلا نهاية',
+  enterAria:'العودة إلى جزيرة السكون'
  }
 };
 const ISLAND_ATMOS={zenith:0x1e5fb8,mid:0x5f9ddd,horizon:0xd3e5f2,ground:0x9dbbd0,sunCol:0xfff4d9,fog:FOG_COLOR,fogDensity:.00058,exposure:1.08,water:0x1a5772,distortion:2.4};
 const mapBtnEl=document.querySelector('#mapBtn'),mapBtnLabelEl=document.querySelector('#mapBtnLabel');
+const enterMapBtnEl=document.querySelector('#enterMapBtn'),enterMapLabelEl=document.querySelector('#enterMapLabel'),enterMapSubEl=document.querySelector('#enterMapSub');
 const mapLoadingEl=document.querySelector('#mapLoading'),mapLoadingTitleEl=document.querySelector('#mapLoadingTitle'),mapLoadingSubEl=document.querySelector('#mapLoadingSub');
 function showMapLoading(open,title,sub){
  if(!mapLoadingEl)return;
  if(open){if(title)mapLoadingTitleEl.textContent=title;if(sub)mapLoadingSubEl.textContent=sub;mapLoadingEl.classList.add('open');}
  else mapLoadingEl.classList.remove('open');
+ if(enterMapBtnEl){enterMapBtnEl.disabled=!!open;enterMapBtnEl.classList.toggle('is-loading',!!open);}
 }
 function applyMapUI(id){
  const u=MAP_UI[id];
@@ -4182,11 +4192,14 @@ function applyMapUI(id){
  document.title=u.page;
  set('#mapBtnLabel',u.btn);set('#locPrimary',u.locA);set('#locSecondary',u.locB);
  set('#weatherTemp',u.weatherT);set('#weatherNote',u.weatherN);
+ if(enterMapLabelEl)enterMapLabelEl.textContent=u.enter;
+ if(enterMapSubEl)enterMapSubEl.textContent=u.enterSub;
+ if(enterMapBtnEl)enterMapBtnEl.setAttribute('aria-label',u.enterAria);
  const eb=document.querySelector('#missionEyebrow');if(eb)eb.innerHTML=u.eyebrow;
  const mt=document.querySelector('#missionTitle');if(mt)mt.innerHTML=u.title;
  set('#missionText',u.text);set('#missionMetaA',u.metaA);set('#missionMetaB',u.metaB);
  set('#roadLabelTitle',u.roadT);set('#roadLabelSub',u.roadS);
- if(mapBtnEl)mapBtnEl.setAttribute('aria-pressed',id==='la'?'true':'false');
+ if(mapBtnEl){mapBtnEl.setAttribute('aria-pressed',id==='la'?'true':'false');mapBtnEl.title=u.switchTitle;mapBtnEl.setAttribute('aria-label',u.switchTitle);}
 }
 function applyMapAtmosphere(id){
  const a=(id==='la'&&LA&&LA.atmosphere)?LA.atmosphere:ISLAND_ATMOS;
@@ -4194,6 +4207,8 @@ function applyMapAtmosphere(id){
  skyUniforms.uGround.value.setHex(a.ground);skyUniforms.uSunCol.value.setHex(a.sunCol);
  scene.fog.color.setHex(a.fog);scene.fog.density=a.fogDensity;scene.background.setHex(a.fog);
  renderer.toneMappingExposure=a.exposure;
+ // cinematic blur + colour grade tuned per map; exposure stays synced with the atmosphere preset
+ postFX.setGrade(id==='la'?'la':'island',a.exposure);
  if(water&&water.material&&water.material.uniforms.waterColor){water.material.uniforms.waterColor.value.setHex(a.water);water.material.uniforms.distortionScale.value=a.distortion;}
 }
 function resetTransientFX(){
@@ -4234,7 +4249,9 @@ async function switchMap(id){
   }finally{mapSwapBusy=false;}
  }
 }
-if(mapBtnEl)mapBtnEl.addEventListener('click',()=>{unlockAudio();switchMap(activeMapId==='island'?'la':'island');});
+const requestMapToggle=()=>{unlockAudio();switchMap(activeMapId==='island'?'la':'island');};
+if(mapBtnEl)mapBtnEl.addEventListener('click',requestMapToggle);
+if(enterMapBtnEl)enterMapBtnEl.addEventListener('click',requestMapToggle);
 
 // ===== World FX & main loop =====
 function updateWorld(dt,time){
@@ -4265,9 +4282,27 @@ function animate(){
  }
  updateHUD();
  drawMinimap();
- renderer.render(scene,camera);
+ const spdNow=Math.hypot(car.vx,car.vz);
+ const focusDist=cam.mode===2?16:Math.max(3.5,camera.position.distanceTo(carRoot.position));
+ postFX.render(scene,camera,{focus:focusDist,speed01:clamp((spdNow-8)/44,0,1),time:elapsed});
 }
+// ===== Post-FX toggle: blur, bloom and colour grade =====
+const fxBtnEl=document.querySelector('#fxBtn'),fxPauseBtnEl=document.querySelector('#fxPauseBtn');
+let fxEnabled=true;
+function syncFXButtons(){
+ if(fxBtnEl){fxBtnEl.classList.toggle('active',fxEnabled);fxBtnEl.setAttribute('aria-pressed',fxEnabled?'true':'false');}
+ if(fxPauseBtnEl){fxPauseBtnEl.classList.toggle('active',fxEnabled);fxPauseBtnEl.setAttribute('aria-pressed',fxEnabled?'true':'false');fxPauseBtnEl.textContent=fxEnabled?'المؤثرات السينمائية: مفعّلة ✦':'المؤثرات السينمائية: متوقفة';}
+}
+function setFXEnabled(v,announce=true){
+ fxEnabled=!!v;
+ postFX.setEnabled(fxEnabled);
+ syncFXButtons();
+ if(announce)showToast(fxEnabled?'المؤثرات السينمائية: تشغيل (ضباب عدسة، توهج، تصحيح ألوان)':'المؤثرات السينمائية: إيقاف',1900);
+}
+if(fxBtnEl)fxBtnEl.addEventListener('click',()=>{unlockAudio();setFXEnabled(!fxEnabled);});
+if(fxPauseBtnEl)fxPauseBtnEl.addEventListener('click',()=>{unlockAudio();setFXEnabled(!fxEnabled,false);});
+applyMapAtmosphere('island');
 showToast('استمتع بالطريق، لا يوجد أحد غيرك هنا.',3600);
-window.__game={scene,camera,renderer,car,cam,snapCamera,carRoot,colliders,ROAD_SAMPLES,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA})};
+window.__game={scene,camera,renderer,postFX,car,cam,snapCamera,carRoot,colliders,ROAD_SAMPLES,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA}),setFXEnabled,isFXEnabled:()=>fxEnabled};
 animate();
 if(new URLSearchParams(location.search).get('map')==='la')setTimeout(()=>switchMap('la'),120);
