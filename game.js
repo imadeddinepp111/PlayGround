@@ -98,7 +98,8 @@ const fillLight=new THREE.DirectionalLight(0xa8ccf2,.28);fillLight.position.set(
 // once the 1K Radiance HDRI is decoded it replaces the fallback for true HDR reflections on
 // glass, car paint, chrome, wet surfaces and water. Failed loads simply keep the fallback.
 const pmrem=new THREE.PMREMGenerator(renderer);
-pmrem.compileEquirectangularShader();
+const HDRI_INTENSITY=.70; // tames the bright pure-sky HDRI so bodywork keeps its paint saturation
+pmrem.compileCubemapShader();
 const fallbackEnv=(()=>{
  const es=new THREE.Scene();
  const envSkyMat=skyMat.clone();envSkyMat.depthTest=true;envSkyMat.uniforms.uTime.value=38.0;
@@ -120,14 +121,30 @@ const HDRI_INFO={
  author:'Greg Zaal',license:'CC0',url:'https://polyhaven.com/a/kloppenheim_06_puresky'
 };
 new RGBELoader().load(new URL('./assets/hdri/kloppenheim_06_puresky_1k.hdr',import.meta.url).href,(hdrTex)=>{
- hdrTex.mapping=THREE.EquirectangularReflectionMapping;
- const hdriEnv=pmrem.fromEquirectangular(hdrTex).texture;
+ // Equirect HDR → PMREM through a tiny sky sphere so exposure can be trimmed in linear space.
+ const envTx=new THREE.Scene();
+ const envGeo=new THREE.SphereGeometry(1,48,24);
+ const envMat=new THREE.ShaderMaterial({
+  side:THREE.BackSide,depthTest:false,depthWrite:false,fog:false,
+  uniforms:{envMap:{value:hdrTex},uIntensity:{value:HDRI_INTENSITY}},
+  vertexShader:'varying vec3 vDir;void main(){vDir=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}',
+  fragmentShader:`uniform sampler2D envMap;uniform float uIntensity;varying vec3 vDir;
+   void main(){
+    vec3 d=normalize(vDir);
+    vec2 uv=vec2(atan(d.z,d.x)*0.15915494309189535+0.5,asin(clamp(d.y,-1.0,1.0))*0.3183098861837907+0.5);
+    gl_FragColor=vec4(texture2D(envMap,uv).rgb*uIntensity,1.0);
+   }`
+ });
+ envTx.add(new THREE.Mesh(envGeo,envMat));
+ const hdriEnv=pmrem.fromScene(envTx,0,.1,10).texture;
  hdriEnv.name='hdri-kloppenheim-06';
  const previous=scene.environment;
  scene.environment=hdriEnv;
- scene.userData.environment={source:'hdri',hdri:true,resolution:[hdrTex.image.width,hdrTex.image.height],...HDRI_INFO};
+ // The HDRI now supplies image-based diffuse + specular light, so trim the analytic fill lights.
+ hemi.intensity=.46;ambient.intensity=.02;fillLight.intensity=.12;
+ scene.userData.environment={source:'hdri',hdri:true,resolution:[hdrTex.image.width,hdrTex.image.height],intensity:HDRI_INTENSITY,...HDRI_INFO};
  if(previous&&previous!==hdriEnv)previous.dispose();
- hdrTex.dispose();
+ envGeo.dispose();envMat.dispose();hdrTex.dispose();
  pmrem.dispose();
 },undefined,(err)=>{
  console.warn('HDRI environment unavailable; keeping the procedural sky PMREM.',err);
