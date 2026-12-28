@@ -2,7 +2,9 @@ import * as THREE from 'three';
 import { Water } from 'three/addons/objects/Water.js';
 import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { buildLosAngelesWorld } from './lamap.js';
 
+let activeMapId='island',LA=null;
 const canvas=document.querySelector('#world');
 const coarsePointer=matchMedia('(pointer:coarse)').matches;
 const isMobile=innerWidth<=700||innerHeight<=540||(coarsePointer&&Math.min(innerWidth,innerHeight)<=700);
@@ -194,15 +196,16 @@ function riverHalfW(t){return 10.5+5.5*smoothstep(.78,1,t)+4.5*(1-smoothstep(0,.
 let rMinX=1e9,rMaxX=-1e9,rMinZ=1e9,rMaxZ=-1e9;
 for(const p of riverPts){rMinX=Math.min(rMinX,p.x);rMaxX=Math.max(rMaxX,p.x);rMinZ=Math.min(rMinZ,p.z);rMaxZ=Math.max(rMaxZ,p.z);}
 const RIVER_REACH=riverHalfW(0)+RIVER_BANK+2;
-function riverInfo(x,z){
+function islandRiverInfo(x,z){
  if(x<rMinX-RIVER_REACH||x>rMaxX+RIVER_REACH||z<rMinZ-RIVER_REACH||z>rMaxZ+RIVER_REACH)return {d:1e9,t:.5,half:12,bank:RIVER_BANK};
  let m=1e9,mi=0;
  for(let i=0;i<=RIVER_N;i+=2){const p=riverPts[i],dx=p.x-x,dz=p.z-z,d=dx*dx+dz*dz;if(d<m){m=d;mi=i;}}
  for(let i=Math.max(0,mi-2);i<=Math.min(RIVER_N,mi+2);i++){const p=riverPts[i],dx=p.x-x,dz=p.z-z,d=dx*dx+dz*dz;if(d<m){m=d;mi=i;}}
  return {d:Math.sqrt(m),t:mi/RIVER_N,half:riverHalfW(mi/RIVER_N),bank:RIVER_BANK};
 }
+function riverInfo(x,z){return activeMapId==='la'&&LA?LA.riverInfo(x,z):islandRiverInfo(x,z);}
 function riverCarve(x,z,base){
- const ri=riverInfo(x,z);if(ri.d>=ri.half+ri.bank)return 0;
+ const ri=islandRiverInfo(x,z);if(ri.d>=ri.half+ri.bank)return 0;
  const s=smoothstep(0,1,(ri.d-ri.half)/ri.bank);
  const h=base!==undefined?base:terrainHeight(x,z);
  if(h<=RIVER_FLOOR)return 0;
@@ -219,10 +222,11 @@ function downtownMask(x,z){
 }
 function isDowntown(x,z){return x>DT.x0-2&&x<DT.x1+2&&z>DT.z0-2&&z<DT.z1+2;}
 function baseHeight(x,z){const h=terrainHeight(x,z);const m=downtownMask(x,z);return m>0?h*(1-m)+DT.y*m:h;}
-function groundHeight(x,z){
+function islandGroundHeight(x,z){
  const b=baseHeight(x,z),dm=downtownMask(x,z);
  return b-riverCarve(x,z,b)+fbm(x*.11,z*.11,4)*.16*(1-dm);
 }
+function groundHeight(x,z){return activeMapId==='la'&&LA?LA.groundHeight(x,z):islandGroundHeight(x,z);}
 
 // Procedural ground detail: fine grass-blade speckle (multiplies vertex colours and adds micro-bump).
 function makeGroundDetailTexture(){
@@ -275,12 +279,13 @@ const COL_BED=new THREE.Color(0x4c5a4a),COL_WET=new THREE.Color(0xc8b186),COL_SA
 // Warm beach sand is baked over the green ground detail texture, so its vertex colour is lifted above white.
 const COL_BEACH_DRY=new THREE.Color().setRGB(2.9,1.95,1.22),COL_BEACH_WET=new THREE.Color().setRGB(1.5,1.06,.72);
 // Shared by terrain colouring and surface physics so the sand you see is the sand the tyres feel.
-function beachAmount(x,z,h){
+function islandBeachAmount(x,z,h){
  const r=Math.sqrt((x/islandRx)**2+(z/islandRz)**2);
  const outer=smoothstep(.70,.82,r);
  if(outer<=0)return 0;
  return outer*(1-smoothstep(seaLevel+1.25,seaLevel+2.45,h));
 }
+function beachAmount(x,z,h){return activeMapId==='la'&&LA?LA.beachAmount(x,z,h):islandBeachAmount(x,z,h);}
 const groundDetailTex=makeGroundDetailTexture();groundDetailTex.repeat.set(240,206);
 const terrainGeo=new THREE.PlaneGeometry(islandRx*2.15,islandRz*2.15,260,230);terrainGeo.rotateX(-Math.PI/2);
 {
@@ -321,7 +326,8 @@ const terrainGeo=new THREE.PlaneGeometry(islandRx*2.15,islandRz*2.15,260,230);te
 }
 const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,map:groundDetailTex,bumpMap:groundDetailTex,bumpScale:.12,roughness:.95,metalness:0,vertexColors:true});
 terrainMat.envMapIntensity=.3;
-const terrain=new THREE.Mesh(terrainGeo,terrainMat);terrain.receiveShadow=true;terrain.name='island terrain';scene.add(terrain);
+const islandRoot=new THREE.Group();islandRoot.name='island-world';scene.add(islandRoot);
+const terrain=new THREE.Mesh(terrainGeo,terrainMat);terrain.receiveShadow=true;terrain.name='island terrain';islandRoot.add(terrain);
 
 // ===== Ocean =====
 const waterNormals=makeWaterNormalTexture();
@@ -401,11 +407,11 @@ let riverGeo;
  riverGeo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
  riverGeo.setIndex(idx);riverGeo.computeVertexNormals();
 }
-const riverWater=new THREE.Mesh(riverGeo,riverWaterMat);riverWater.renderOrder=2;riverWater.frustumCulled=false;scene.add(riverWater);
+const riverWater=new THREE.Mesh(riverGeo,riverWaterMat);riverWater.renderOrder=2;riverWater.frustumCulled=false;islandRoot.add(riverWater);
 
 // ===== Shared building helpers & materials =====
 const staticRoot=new THREE.Group();
-scene.add(staticRoot);
+islandRoot.add(staticRoot);
 const colliders=[];
 const occupied=[];
 function meshBox(parent,w,h,d,mat,x,y,z,cast=true){const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),mat);m.position.set(x,y,z);m.castShadow=cast;m.receiveShadow=true;parent.add(m);return m;}
@@ -458,7 +464,7 @@ function nearestRoadIdx(x,z){
  return {i:bi,d:Math.sqrt(best)};
 }
 function roadDist(x,z){return nearestRoadIdx(x,z).d;}
-function roadQuery(x,z){
+function islandRoadQuery(x,z){
  const {i:bi}=nearestRoadIdx(x,z);
  let best={dist:1e9,lat:0,core:false,bridgeW:0,y:ROAD_SAMPLES[bi].y,i:bi,cx:x,cz:z,tx:0,tz:1,sx:-1,sz:0};
  for(const a of [(bi-1+ROAD_N)%ROAD_N,bi]){
@@ -474,6 +480,7 @@ function roadQuery(x,z){
  }
  return best;
 }
+function roadQuery(x,z,refY){return activeMapId==='la'&&LA?LA.roadQuery(x,z,refY):islandRoadQuery(x,z);}
 const CITY_EW_Z=[-214,-188,-160,-132,-104,-68,-40,-12,16];
 function coastalWalkZone(x,z,q){
  if(q.bridgeW>.04)return false;
@@ -488,16 +495,17 @@ function cityStreetAt(x,z){
  for(const s of CITY.ns)if(Math.abs(x-s.c)<=s.w/2+.22&&z>=DT.z0-.4&&z<=DT.z1+.4)return {y:CITY_Y+.03,axis:'ns',w:s.w};
  return null;
 }
-function surfaceInfo(x,z){
- const q=roadQuery(x,z);
+function islandSurfaceInfo(x,z){
+ const q=islandRoadQuery(x,z);
  const onRoad=q.dist<roadWidth/2+.55;
- if(onRoad)return {y:q.y,onRoad:true,q,ground:groundHeight(x,z)};
+ if(onRoad)return {y:q.y,onRoad:true,q,ground:islandGroundHeight(x,z)};
  const street=cityStreetAt(x,z);
- if(street)return {y:street.y,onRoad:true,q,cityStreet:street,ground:groundHeight(x,z)};
- if(coastalWalkZone(x,z,q))return {y:q.y+.15,onRoad:false,walk:true,q,ground:groundHeight(x,z)};
+ if(street)return {y:street.y,onRoad:true,q,cityStreet:street,ground:islandGroundHeight(x,z)};
+ if(coastalWalkZone(x,z,q))return {y:q.y+.15,onRoad:false,walk:true,q,ground:islandGroundHeight(x,z)};
  const slab=citySlabHeight(x,z);
- return {y:slab!==null?slab:groundHeight(x,z),onRoad:false,q,slab:slab!==null,ground:groundHeight(x,z)};
+ return {y:slab!==null?slab:islandGroundHeight(x,z),onRoad:false,q,slab:slab!==null,ground:islandGroundHeight(x,z)};
 }
+function surfaceInfo(x,z,refY){return activeMapId==='la'&&LA?LA.surfaceInfo(x,z,refY):islandSurfaceInfo(x,z);}
 
 function makeRoadTexture(){
  const t=canvasTex(256,512,(g,w,h)=>{
@@ -525,10 +533,10 @@ const roadMat=new THREE.MeshStandardMaterial({map:makeRoadTexture(),roughness:.8
   if(i<ROAD_N){const n=i*2;idx.push(n,n+1,n+2,n+2,n+1,n+3);}
  }
  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setIndex(idx);geo.computeVertexNormals();
- const road=new THREE.Mesh(geo,roadMat);road.receiveShadow=true;road.name='coastal road';scene.add(road);
+ const road=new THREE.Mesh(geo,roadMat);road.receiveShadow=true;road.name='coastal road';islandRoot.add(road);
  for(const side of [-1,1]){
   const pts=[];for(let i=0;i<ROAD_N;i++){const s=ROAD_SAMPLES[i];const lat=side*(hw+.1);pts.push(new THREE.Vector3(s.x+s.sx*lat,s.y+.035,s.z+s.sz*lat));}
-  const tube=new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts,true),ROAD_N,.085,5,true),curbMat);tube.castShadow=false;tube.receiveShadow=true;scene.add(tube);
+  const tube=new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts,true),ROAD_N,.085,5,true),curbMat);tube.castShadow=false;tube.receiveShadow=true;islandRoot.add(tube);
  }
 }
 
@@ -2565,7 +2573,7 @@ for(const s of CITY.ew){
  foamTex.wrapS=foamTex.wrapT=THREE.ClampToEdgeWrapping;
  const foamMat=new THREE.MeshBasicMaterial({map:foamTex,transparent:true,depthWrite:false,opacity:.9,fog:true});
  const foamMesh=new THREE.Mesh(new THREE.PlaneGeometry(1500,1500),foamMat);
- foamMesh.rotation.x=-Math.PI/2;foamMesh.position.set(0,seaLevel+.035,0);foamMesh.renderOrder=1;scene.add(foamMesh);
+ foamMesh.rotation.x=-Math.PI/2;foamMesh.position.set(0,seaLevel+.035,0);foamMesh.renderOrder=1;islandRoot.add(foamMesh);
 }
 
 // ===== Realistic instanced grass tufts & wildflowers across the meadows =====
@@ -2689,7 +2697,7 @@ const grassUniforms={uTime:{value:0}};
  grassMesh.count=placed;
  grassMesh.instanceMatrix.needsUpdate=true;
  if(grassMesh.instanceColor)grassMesh.instanceColor.needsUpdate=true;
- scene.add(grassMesh);
+ islandRoot.add(grassMesh);
 }
 
 // ===== Static batching: merge all static meshes by material to keep draw calls low =====
@@ -3112,8 +3120,8 @@ function addTrackQuad(x,y,z,dirX,dirZ,len,halfW){
 }
 
 // ===== Game state, controls, HUD, minimap, audio & main loop =====
-const START=ROAD_SAMPLES[9];
-const startSurf=surfaceInfo(START.x,START.z);
+let START=ROAD_SAMPLES[9];
+const startSurf=islandSurfaceInfo(START.x,START.z);
 const car={
  x:START.x,z:START.z,y:startSurf.y,yaw:Math.atan2(START.tx,START.tz),
  vx:0,vz:0,yawRate:0,speedF:0,speedR:0,slip:0,slipF:0,slipR:0,slipAngle:0,
@@ -3128,7 +3136,7 @@ const car={
 const input={gas:false,brake:false,left:false,right:false,drift:false};
 const keys=new Set();
 let paused=false,elapsed=0,stepImpact=0,pendingSpray=0,smokeAcc=0,dustAcc=0,skidDist=0,lastCrashToast=-99,lastDriftToast=-99;
-const zone={dt:false,bridge:false};
+const zone={dt:false,bridge:false,la:null};
 
 const speedEl=document.querySelector('#speed');
 const speedBarEl=document.querySelector('#speedBar');
@@ -3365,15 +3373,20 @@ function updateAudio(dt=0){
  engFilter.frequency.setTargetAtTime((240+rpm*.105+thr*620+spd*7)*cut,t,.06);
  const eGain=(.022+thr*(.032+.012*smoothstep(2000,6500,rpm))+spdN*.008+(rpm-900)*.0000035)*cut;
  engGain.gain.setTargetAtTime(eGain,t,.06);
- // location-aware ambience
- const er=Math.sqrt((car.x/islandRx)**2+(car.z/islandRz)**2);
- const coast=smoothstep(.6,.98,er);
- const rv=riverInfo(car.x,car.z);
- const river=1-smoothstep(rv.half+rv.bank*.4,rv.half+rv.bank+30,rv.d);
- const dtEdge=Math.max(DT.x0-car.x,car.x-DT.x1,DT.z0-car.z,car.z-DT.z1,0);
- const city=1-smoothstep(0,42,dtEdge);
- const land=smoothstep(seaLevel-.2,seaLevel+.9,groundHeight(car.x,car.z));
- const nature=clamp((1-city*.92)*(1-coast*.35)*land,0,1);
+ // location-aware ambience (island vs Los Angeles)
+ let coast,river,city,land,nature;
+ if(activeMapId==='la'&&LA){
+  const b=LA.audioZones(car.x,car.z);coast=b.coast;river=b.river;city=b.city;land=b.land;nature=b.nature;
+ }else{
+  const er=Math.sqrt((car.x/islandRx)**2+(car.z/islandRz)**2);
+  coast=smoothstep(.6,.98,er);
+  const rv=islandRiverInfo(car.x,car.z);
+  river=1-smoothstep(rv.half+rv.bank*.4,rv.half+rv.bank+30,rv.d);
+  const dtEdge=Math.max(DT.x0-car.x,car.x-DT.x1,DT.z0-car.z,car.z-DT.z1,0);
+  city=1-smoothstep(0,42,dtEdge);
+  land=smoothstep(seaLevel-.2,seaLevel+.9,islandGroundHeight(car.x,car.z));
+  nature=clamp((1-city*.92)*(1-coast*.35)*land,0,1);
+ }
  const set=(layer,v,tc=.4)=>{if(layer)layer.level.gain.setTargetAtTime(v,t,tc);};
  set(audio.wind,.05+.075*nature+.02*(1-city),.6);
  set(audio.surf,.25*coast,.5);set(audio.surfHiss,.085*coast,.5);
@@ -3439,16 +3452,18 @@ function setPaused(v){
  if(pauseScreenEl)pauseScreenEl.classList.toggle('open',paused);
  if(paused){keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;}
 }
-function resetCar(){
- const s=START,sf=surfaceInfo(s.x,s.z);
- car.x=s.x;car.z=s.z;car.y=sf.y;car.yaw=Math.atan2(s.tx,s.tz);
+function resetCar(quiet=false){
+ const s=START;const sfy=s.y!==undefined?s.y:groundHeight(s.x,s.z);
+ const sf=surfaceInfo(s.x,s.z,sfy);
+ car.x=s.x;car.z=s.z;car.y=sf.y;car.yaw=s.yaw!==undefined?s.yaw:Math.atan2(s.tx,s.tz);
+ car.onRoad=true;car.offRoad=false;car.onDirt=false;car.onGrass=false;car.onSand=false;
  car.vx=car.vz=car.yawRate=car.speedF=car.speedR=car.slip=car.slipF=car.slipR=car.slipAngle=0;
  car.steer=car.steerAngle=car.wheelSpin=car.wheelSpinR=car.rearWheelSpeed=0;
  car.pitch=car.roll=car.pitchDyn=car.rollDyn=car.pitchVel=car.rollVel=car.bounce=car.bounceVel=0;
  car.shake=0;car.throttle=car.brake=car.handbrake=0;car.rpm=900;car.gear=1;car.shiftTimer=0;car.hitTimer=0;
  car.aLong=car.aLat=car.wheelSlip=car.driftAmount=car.brakeHard=0;
  car.absActive=car.tcsActive=false;car.absPhase=0;car.sinkage=0;
- snapCamera();showToast('تمت إعادة التموضع على الطريق',1800);
+ snapCamera();if(!quiet)showToast('تمت إعادة التموضع على الطريق',1800);
 }
 addEventListener('keydown',e=>{
  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();
@@ -3457,6 +3472,7 @@ addEventListener('keydown',e=>{
  if(e.code==='KeyC')cycleCamera();
  else if(e.code==='KeyP'||e.code==='Escape')setPaused(!paused);
  else if(e.code==='KeyR')resetCar();
+ else if(e.code==='KeyM')switchMap(activeMapId==='island'?'la':'island');
 });
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('blur',()=>{keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;});
@@ -3525,6 +3541,7 @@ function tireLateralCurve(alpha){
  return Math.sin(1.5*Math.atan(x))*(1-.08*smoothstep(.28,1.25,Math.abs(alpha)));
 }
 function surfaceGrip(surf,x,z){
+ if(activeMapId==='la'&&LA)return LA.surfaceGrip(surf,x,z);
  if(surf.onRoad){
   if(surf.dirt)return {mu:.76,roll:3.9,bump:.009,soft:1.2,type:'dirt',label:'طريق ترابي',dust:'mud',track:1};
   if(surf.q&&surf.q.bridgeW>.55&&surf.q.dist<roadWidth/2+.55)return {mu:1.02,roll:1.25,bump:.0016,soft:0,type:'bridge',label:'جسر',track:0};
@@ -3542,7 +3559,7 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  let fx=Math.sin(car.yaw),fz=Math.cos(car.yaw),rx=Math.cos(car.yaw),rz=-Math.sin(car.yaw);
  let vf=car.vx*fx+car.vz*fz,vl=car.vx*rx+car.vz*rz;
  const speed=Math.hypot(vf,vl),aspeed=Math.abs(vf);
- const surf=surfaceInfo(car.x,car.z);
+ const surf=surfaceInfo(car.x,car.z,car.y);
  const ginfo=surfaceGrip(surf,car.x,car.z);
  const mu=ginfo.mu;
  car.onRoad=!!(surf.onRoad&&surf.dirt!==true);car.onDirt=!!surf.dirt;
@@ -3696,7 +3713,7 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  const contacts=[];let pushX=0,pushZ=0,maxPen=0;
  for(const [pLat,pLon] of CAR_PTS){
   const cx=nx+fx*pLon+rx*pLat,cz=nz+fz*pLon+rz*pLat,R=CAR_RADIUS;
-  for(const c of colliders){
+  for(const c of (activeMapId==='la'&&LA?LA.colliders:colliders)){
    const ddx0=c.x-nx,ddz0=c.z-nz;if(ddx0*ddx0+ddz0*ddz0>150)continue;
    let nX=0,nZ=0,pen=0;
    if(c.type==='circle'){
@@ -3790,9 +3807,12 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  }
  // water edge & bridge parapet barrier: projected impulse + tangential scrape (never a dead stop)
  const blocked=(xx,zz)=>{
-  const q=roadQuery(xx,zz);
-  const lim=q.bridgeW>.04?roadWidth/2-.62:(q.halfW||roadWidth/2)+.55;
+  if(activeMapId==='la'&&LA&&LA.outOfBounds(xx,zz))return true;
+  const q=roadQuery(xx,zz,car.y);
+  const rw=q.width||roadWidth;
+  const lim=q.bridgeW>.04?rw/2-.62:(q.halfW||rw/2)+.55;
   if(q.dist<lim)return false;
+  if(activeMapId==='la'&&LA&&LA.isBlocked(xx,zz,q,car.y))return true;
   return groundHeight(xx,zz)<seaLevel-.16;
  };
  if(blocked(nx,nz)){
@@ -3836,7 +3856,7 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
   if(blocked(sx2,sz2)){sx2=ox;sz2=oz;}
   nx=sx2;nz=sz2;
   const qb=roadQuery(bx,bz);
-  const rail=qb.bridgeW>.04&&qb.dist>roadWidth/2-.8;
+  const rail=qb.bridgeW>.04&&qb.dist>(qb.width||roadWidth)/2-.8;
   if(rail){
    if(impact>1.2){
     const n=Math.min(10,Math.floor(2+impact*.55));
@@ -3893,13 +3913,13 @@ function updateVehicle(dt,time){
  for(let s=0;s<substeps;s++)stepVehicle(h,thr,brk,driftKey,steerIn);
  if(stepImpact>7&&time-lastCrashToast>4500){lastCrashToast=time;showToast('انتبه للطريق!',1500);}
  // vertical placement & terrain attitude
- const surf=surfaceInfo(car.x,car.z);
+ const surf=surfaceInfo(car.x,car.z,car.y);
  car.y+=(surf.y-car.y)*Math.min(1,dt*14);
  const fx=Math.sin(car.yaw),fz=Math.cos(car.yaw),rx=Math.cos(car.yaw),rz=-Math.sin(car.yaw);
- const hFL=surfaceInfo(car.x+fx*1.42-rx*.8,car.z+fz*1.42-rz*.8).y;
- const hFR=surfaceInfo(car.x+fx*1.42+rx*.8,car.z+fz*1.42+rz*.8).y;
- const hRL=surfaceInfo(car.x-fx*1.40-rx*.8,car.z-fz*1.40-rz*.8).y;
- const hRR=surfaceInfo(car.x-fx*1.40+rx*.8,car.z-fz*1.40+rz*.8).y;
+ const hFL=surfaceInfo(car.x+fx*1.42-rx*.8,car.z+fz*1.42-rz*.8,car.y).y;
+ const hFR=surfaceInfo(car.x+fx*1.42+rx*.8,car.z+fz*1.42+rz*.8,car.y).y;
+ const hRL=surfaceInfo(car.x-fx*1.40-rx*.8,car.z-fz*1.40-rz*.8,car.y).y;
+ const hRR=surfaceInfo(car.x-fx*1.40+rx*.8,car.z-fz*1.40+rz*.8,car.y).y;
  const pitchT=clamp(-Math.atan2((hFL+hFR)/2-(hRL+hRR)/2,2.82),-.32,.32);
  const rollT=clamp(Math.atan2((hFR+hRR)/2-(hFL+hRL)/2,1.6),-.28,.28);
  car.pitch+=(pitchT-car.pitch)*Math.min(1,dt*7.5);
@@ -3959,7 +3979,7 @@ function updateVehicle(dt,time){
    dustAcc-=1;
    const side=rand()<.5?-1:1;
    const wx=car.x-fx*1.3+rx*side*.86+(rand()-.5)*.5,wz=car.z-fz*1.3+rz*side*.86+(rand()-.5)*.5;
-   const base=dustKind==='sand'?[.86,.78,.6]:dustKind==='grass'?[.7,.66,.47]:[.62,.48,.34];
+   const base=dustKind==='sand'?[.86,.78,.6]:dustKind==='grass'?[.7,.66,.47]:dustKind==='water'?[.74,.88,.96]:[.62,.48,.34];
    const jitter=()=>(rand()-.5)*.08;
    spawnParticle(wx,surf.y+.2,wz,car.vx*-.08+(rand()-.5)*1.2-sliding*rx*side*.8,.55+rand()*1.0,car.vz*-.08+(rand()-.5)*1.2-sliding*rz*side*.8,dustKind==='sand'?1.25+rand()*.7:1.0+rand()*.55,.6+rand()*.5,base[0]+jitter(),base[1]+jitter(),base[2]+jitter(),-.1,1.55,2.6,.34);
    // flung grass clippings & clods on meadow / wet bank
@@ -3985,7 +4005,7 @@ function updateVehicle(dt,time){
   if(skidDist>.5){
    skidDist=0;
    const dirX=car.vx/spd,dirZ=car.vz/spd;
-   const my=surfaceInfo(car.x,car.z).y+.04;
+   const my=surfaceInfo(car.x,car.z,car.y).y+.04;
    for(const side of [-1,1]){
     const wx=car.x-fx*1.32+rx*side*.86,wz=car.z-fz*1.32+rz*side*.86;
     addSkidQuad(wx,my,wz,dirX,dirZ,.72,.11);
@@ -4006,6 +4026,7 @@ function updateVehicle(dt,time){
   if(time-lastSurfaceToast>8000){
    if(car.surfaceType==='grass'){lastSurfaceToast=time;showToast('عشب — تماسك أقل وعجلات تنزلق بسهولة',2000);}
    else if(car.surfaceType==='sand'){lastSurfaceToast=time;showToast('رمل — مقاومة عالية وغبار كثيف',2000);}
+   else if(car.surfaceType==='water'){lastSurfaceToast=time;showToast('ماء — تماسك شبه معدوم ومقاومة شديدة',2000);}
   }
  }
  if(pendingSpray>0){
@@ -4018,12 +4039,17 @@ function updateVehicle(dt,time){
   pendingSpray=0;
  }
  // zone notifications
- const inDT=car.x>DT.x0&&car.x<DT.x1-4&&car.z>DT.z0&&car.z<DT.z1;
- if(inDT&&!zone.dt){zone.dt=true;showToast('وسط المدينة · مدار',3000);}
- else if(!inDT&&zone.dt&&(car.x<DT.x0-6||car.x>DT.x1+6||car.z>DT.z1+14)){zone.dt=false;showToast('طريق الساحل الغربي',2200);}
- const onBridge=surf.q&&surf.onRoad&&!surf.cityStreet&&surf.q.dist<roadWidth/2+.6&&surf.q.bridgeW>.55;
- if(onBridge&&!zone.bridge){zone.bridge=true;showToast('جسر النهر',1700);}
- else if(!onBridge&&zone.bridge&&surf.q&&surf.q.dist>roadWidth/2+4)zone.bridge=false;
+ if(activeMapId==='la'&&LA){
+  const zi=LA.zoneAt(car.x,car.z,car.y,surf);
+  if(zi.id&&zi.id!==zone.la){zone.la=zi.id;showToast(zi.label,zi.ms||2200);}
+ }else{
+  const inDT=car.x>DT.x0&&car.x<DT.x1-4&&car.z>DT.z0&&car.z<DT.z1;
+  if(inDT&&!zone.dt){zone.dt=true;showToast('وسط المدينة · مدار',3000);}
+  else if(!inDT&&zone.dt&&(car.x<DT.x0-6||car.x>DT.x1+6||car.z>DT.z1+14)){zone.dt=false;showToast('طريق الساحل الغربي',2200);}
+  const onBridge=surf.q&&surf.onRoad&&!surf.cityStreet&&surf.q.dist<(surf.q.width||roadWidth)/2+.6&&surf.q.bridgeW>.55;
+  if(onBridge&&!zone.bridge){zone.bridge=true;showToast('جسر النهر',1700);}
+  else if(!onBridge&&zone.bridge&&surf.q&&surf.q.dist>(surf.q.width||roadWidth)/2+4)zone.bridge=false;
+ }
 }
 let lastKmh=-1,lastState='',lastGear='';
 function updateHUD(){
@@ -4036,7 +4062,7 @@ function updateHUD(){
  }
  const gear=car.gear===-1?'R':String(car.gear);
  if(gear!==lastGear&&gearEl){lastGear=gear;gearEl.textContent=gear;}
- const surfNow=paused?null:surfaceInfo(car.x,car.z);
+ const surfNow=paused?null:surfaceInfo(car.x,car.z,car.y);
  if(surfNow){
   const gi=surfaceGrip(surfNow,car.x,car.z),pct=Math.round(gi.mu/1.07*100);
   if(car.surfaceLabel!==lastSurfaceShown){
@@ -4055,6 +4081,7 @@ function updateHUD(){
  else if(car.brake&&car.speedF>1)state='فرملة';
  else if(car.tcsActive&&car.throttle)state='تحكم بالجر';
  else if(surfNow&&surfNow.dirt&&spd>3)state='طريق ترابي';
+ else if(surfNow&&surfNow.water&&spd>1)state='ماء ضحل';
  else if(surfNow&&!surfNow.onRoad&&!surfNow.slab&&spd>3)state='خارج الطريق';
  else if(car.throttle&&kmh>=245)state='سرعة قصوى';
  else if(car.throttle)state='تسارع';
@@ -4110,11 +4137,13 @@ const mapBg=document.createElement('canvas');mapBg.width=MAP_S;mapBg.height=MAP_
  }
  g.restore();
 }
+const islandMinimap={bg:mapBg,w2m};
 function drawMinimap(){
  if(!mapCtx)return;
+ const mm=activeMapId==='la'&&LA?LA.minimap:islandMinimap;
  mapCtx.clearRect(0,0,MAP_S,MAP_S);
- mapCtx.drawImage(mapBg,0,0);
- const [px,py]=w2m(car.x,car.z);
+ mapCtx.drawImage(mm.bg,0,0);
+ const [px,py]=mm.w2m(car.x,car.z);
  mapCtx.save();mapCtx.translate(px,py);
  const pulse=8+Math.sin(performance.now()*.004)*1.7;
  mapCtx.strokeStyle='rgba(231,210,168,.5)';mapCtx.lineWidth=1.6;mapCtx.beginPath();mapCtx.arc(0,0,pulse,0,Math.PI*2);mapCtx.stroke();
@@ -4124,6 +4153,89 @@ function drawMinimap(){
  mapCtx.restore();
 }
 
+// ===== Map switcher: جزيرة السكون ⇄ لوس أنجلوس =====
+const MAP_UI={
+ island:{
+  page:'مَدَار | قيادة حرة',btn:'جزيرة السكون',locA:'طريق الساحل الغربي',locB:'جزيرة السكون',
+  weatherT:'24°',weatherN:'غائم جزئياً',eyebrow:'استكشف على راحتك <i></i>',
+  title:'الطريق <em>لك.</em>',text:'لا وجهة، لا توقيت. فقط أنت والطريق المفتوح.',
+  metaA:'⌖ &nbsp; ١٢.٨ كم من الساحل',metaB:'وقت مثالي للقيادة',roadT:'الساحل الغربي',roadS:'طريق بانورامي · ١٨ كم'
+ },
+ la:{
+  page:'مَدَار | لوس أنجلوس',btn:'لوس أنجلوس',locA:'لوس أنجلوس، كاليفورنيا',locB:'الخريطة الكاملة',
+  weatherT:'26°',weatherN:'مشمس وضباب ساحلي',eyebrow:'مدينة الملائكة بانتظارك <i></i>',
+  title:'المدينة <em>لك.</em>',text:'من كرنفال سانتا مونيكا إلى أضواء الداون تاون، ومن هوليوود إلى ميناء لونغ بيتش — الطريق كله أمامك.',
+  metaA:'⌖ &nbsp; ٥ طرق سريعة · ١٤٠ كم طرق',metaB:'غروب المحيط الهادئ',roadT:'لوس أنجلوس',roadS:'من المحيط إلى الداون تاون · خريطة كاملة'
+ }
+};
+const ISLAND_ATMOS={zenith:0x1e5fb8,mid:0x5f9ddd,horizon:0xd3e5f2,ground:0x9dbbd0,sunCol:0xfff4d9,fog:FOG_COLOR,fogDensity:.00058,exposure:1.08,water:0x1a5772,distortion:2.4};
+const mapBtnEl=document.querySelector('#mapBtn'),mapBtnLabelEl=document.querySelector('#mapBtnLabel');
+const mapLoadingEl=document.querySelector('#mapLoading'),mapLoadingTitleEl=document.querySelector('#mapLoadingTitle'),mapLoadingSubEl=document.querySelector('#mapLoadingSub');
+function showMapLoading(open,title,sub){
+ if(!mapLoadingEl)return;
+ if(open){if(title)mapLoadingTitleEl.textContent=title;if(sub)mapLoadingSubEl.textContent=sub;mapLoadingEl.classList.add('open');}
+ else mapLoadingEl.classList.remove('open');
+}
+function applyMapUI(id){
+ const u=MAP_UI[id];
+ const set=(sel,txt)=>{const el=document.querySelector(sel);if(el)el.textContent=txt;};
+ document.title=u.page;
+ set('#mapBtnLabel',u.btn);set('#locPrimary',u.locA);set('#locSecondary',u.locB);
+ set('#weatherTemp',u.weatherT);set('#weatherNote',u.weatherN);
+ const eb=document.querySelector('#missionEyebrow');if(eb)eb.innerHTML=u.eyebrow;
+ const mt=document.querySelector('#missionTitle');if(mt)mt.innerHTML=u.title;
+ set('#missionText',u.text);set('#missionMetaA',u.metaA);set('#missionMetaB',u.metaB);
+ set('#roadLabelTitle',u.roadT);set('#roadLabelSub',u.roadS);
+ if(mapBtnEl)mapBtnEl.setAttribute('aria-pressed',id==='la'?'true':'false');
+}
+function applyMapAtmosphere(id){
+ const a=(id==='la'&&LA&&LA.atmosphere)?LA.atmosphere:ISLAND_ATMOS;
+ skyUniforms.uZenith.value.setHex(a.zenith);skyUniforms.uMid.value.setHex(a.mid);skyUniforms.uHorizon.value.setHex(a.horizon);
+ skyUniforms.uGround.value.setHex(a.ground);skyUniforms.uSunCol.value.setHex(a.sunCol);
+ scene.fog.color.setHex(a.fog);scene.fog.density=a.fogDensity;scene.background.setHex(a.fog);
+ renderer.toneMappingExposure=a.exposure;
+ if(water&&water.material&&water.material.uniforms.waterColor){water.material.uniforms.waterColor.value.setHex(a.water);water.material.uniforms.distortionScale.value=a.distortion;}
+}
+function resetTransientFX(){
+ for(let i=0;i<MAXP;i++)pState[i]=null;
+ for(let i=0;i<SKID_MAX;i++){const o=i*12;skidPos[o+1]=skidPos[o+4]=skidPos[o+7]=skidPos[o+10]=-100;}
+ for(let i=0;i<TRACK_MAX;i++){const o=i*12;trackPos[o+1]=trackPos[o+4]=trackPos[o+7]=trackPos[o+10]=-100;}
+ if(typeof skidGeo!=='undefined'){skidGeo.attributes.position.needsUpdate=true;trackGeo.attributes.position.needsUpdate=true;}
+ skidCursor=0;trackCursor=0;skidDist=0;trackDist=0;pendingSpray=0;
+}
+let mapSwapBusy=false;
+async function switchMap(id){
+ if(id!==activeMapId&&!mapSwapBusy){
+  mapSwapBusy=true;
+  try{
+   if(id==='la'&&!LA){
+    showMapLoading(true,'جاري بناء لوس أنجلوس…','نمدّ الطرق السريعة، ونرفع الأبراج من المحيط إلى هوليوود');
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    await new Promise(r=>setTimeout(r,40));
+    LA=buildLosAngelesWorld({canvasTex,seeded,clamp,smoothstep,MAX_ANISO,isMobile,seaLevel,SUN_DIR,FOG_COLOR,makeWaterNormalTexture,Water});
+    scene.add(LA.root);LA.root.visible=false;
+    showMapLoading(false);
+   }
+   setPaused(false);
+   activeMapId=id;
+   islandRoot.visible=id==='island';
+   if(LA)LA.root.visible=id==='la';
+   START=id==='la'?LA.start:ROAD_SAMPLES[9];
+   zone.dt=false;zone.bridge=false;zone.la=null;
+   resetTransientFX();
+   applyMapAtmosphere(id);
+   applyMapUI(id);
+   resetCar(true);lastKmh=-1;lastSurfaceShown='';lastGripShown=-1;lastState='';
+   updateWorld(0,elapsed);drawMinimap();
+   showToast(id==='la'?'أهلاً بك في لوس أنجلوس — استكشف المدينة من المحيط إلى الداون تاون':'عدت إلى جزيرة السكون — استمتع بالطريق الساحلي',3600);
+  }catch(err){
+   console.error('Map switch failed:',err);
+   showMapLoading(false);showToast('تعذّر فتح الخريطة الجديدة، حاول مجدداً',2600);
+  }finally{mapSwapBusy=false;}
+ }
+}
+if(mapBtnEl)mapBtnEl.addEventListener('click',()=>{unlockAudio();switchMap(activeMapId==='island'?'la':'island');});
+
 // ===== World FX & main loop =====
 function updateWorld(dt,time){
  riverUniforms.uTime.value=time;
@@ -4131,6 +4243,7 @@ function updateWorld(dt,time){
  skyDome.position.copy(camera.position);
  if(typeof grassUniforms!=='undefined')grassUniforms.uTime.value=time;
  water.material.uniforms.time.value=time*.55;
+ if(activeMapId==='la'&&LA)LA.update(dt,time,camera);
  sunLight.position.set(car.x+SUN_OFFSET.x,SUN_OFFSET.y,car.z+SUN_OFFSET.z);
  sunLight.target.position.set(car.x,car.y,car.z);sunLight.target.updateMatrixWorld();
  updateAudio(dt);
@@ -4155,5 +4268,6 @@ function animate(){
  renderer.render(scene,camera);
 }
 showToast('استمتع بالطريق، لا يوجد أحد غيرك هنا.',3600);
-window.__game={scene,camera,renderer,car,cam,snapCamera,carRoot,colliders,ROAD_SAMPLES,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound};
+window.__game={scene,camera,renderer,car,cam,snapCamera,carRoot,colliders,ROAD_SAMPLES,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA})};
 animate();
+if(new URLSearchParams(location.search).get('map')==='la')setTimeout(()=>switchMap('la'),120);
