@@ -145,8 +145,9 @@ new RGBELoader().load(new URL('./assets/hdri/kloppenheim_06_puresky_1k.hdr',impo
  const previous=scene.environment;
  scene.environment=hdriEnv;
  // The HDRI now supplies image-based diffuse + specular light, so trim the analytic fill lights.
- hemi.intensity=.46;ambient.intensity=.02;fillLight.intensity=.12;
+ hdriActive=true;
  scene.userData.environment={source:'hdri',hdri:true,resolution:[hdrTex.image.width,hdrTex.image.height],intensity:HDRI_INTENSITY,...HDRI_INFO};
+ if(typeof applyMapAtmosphere==='function')applyMapAtmosphere(activeMapId);
  if(previous&&previous!==hdriEnv)previous.dispose();
  envGeo.dispose();envMat.dispose();hdrTex.dispose();
  pmrem.dispose();
@@ -3633,6 +3634,7 @@ addEventListener('keydown',e=>{
  else if(e.code==='KeyR')resetCar();
  else if(e.code==='KeyM')switchMap(activeMapId==='island'?'la':'island');
  else if(e.code==='KeyF')setFXEnabled(!fxEnabled);
+ else if(e.code==='KeyN')toggleNight();
 });
 addEventListener('keyup',e=>keys.delete(e.code));
 addEventListener('blur',()=>{keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;});
@@ -4390,15 +4392,75 @@ function applyMapUI(id){
  set('#roadLabelTitle',u.roadT);set('#roadLabelSub',u.roadS);
  if(mapBtnEl){mapBtnEl.setAttribute('aria-pressed',id==='la'?'true':'false');mapBtnEl.title=u.switchTitle;mapBtnEl.setAttribute('aria-label',u.switchTitle);}
 }
-function applyMapAtmosphere(id){
+// Day / night lighting.  N toggles a smooth dusk transition; every lit window uses the
+// façade emissive atlases, street lamps and signs glow, and the sky/IBL dim to blue hour.
+let hdriActive=false,nightTarget=0,nightApplied=0,envDimApplied=1;
+const NIGHT_COL={
+ zenith:0x081226,mid:0x10203f,horizon:0x263859,ground:0x0a1020,sunCol:0x9bb2e2,
+ fog:0x101a30,cloudLit:0x253655,cloudShade:0x0b1222
+};
+const _cA=new THREE.Color(),_cB=new THREE.Color();
+function lerpColHex(uniform,dayHex,nightHex,n){
+ _cA.setHex(dayHex);_cB.setHex(nightHex);uniform.value.copy(_cA.lerp(_cB,n));
+}
+function applyEnvDim(n,force){
+ const k=1-n*.82;
+ if(!force&&Math.abs(k-envDimApplied)<.002)return;
+ envDimApplied=k;
+ scene.traverse(o=>{
+  const mats=o.material?(Array.isArray(o.material)?o.material:[o.material]):null;
+  if(!mats)return;
+  for(const m of mats){
+   if(!m||typeof m.envMapIntensity!=='number')continue;
+   if(m.userData.dayEnv===undefined)m.userData.dayEnv=m.envMapIntensity;
+   m.envMapIntensity=m.userData.dayEnv*k;
+  }
+ });
+}
+function applyLighting(force=false){
+ const id=activeMapId;
  const a=(id==='la'&&LA&&LA.atmosphere)?LA.atmosphere:ISLAND_ATMOS;
- skyUniforms.uZenith.value.setHex(a.zenith);skyUniforms.uMid.value.setHex(a.mid);skyUniforms.uHorizon.value.setHex(a.horizon);
- skyUniforms.uGround.value.setHex(a.ground);skyUniforms.uSunCol.value.setHex(a.sunCol);
- scene.fog.color.setHex(a.fog);scene.fog.density=a.fogDensity;scene.background.setHex(a.fog);
- renderer.toneMappingExposure=a.exposure;
- // cinematic blur + colour grade tuned per map; exposure stays synced with the atmosphere preset
- postFX.setGrade(id==='la'?'la':'island',a.exposure);
- if(water&&water.material&&water.material.uniforms.waterColor){water.material.uniforms.waterColor.value.setHex(a.water);water.material.uniforms.distortionScale.value=a.distortion;}
+ const n=nightApplied;
+ // sky dome palette
+ lerpColHex(skyUniforms.uZenith,a.zenith,NIGHT_COL.zenith,n);
+ lerpColHex(skyUniforms.uMid,a.mid,NIGHT_COL.mid,n);
+ lerpColHex(skyUniforms.uHorizon,a.horizon,NIGHT_COL.horizon,n);
+ lerpColHex(skyUniforms.uGround,a.ground,NIGHT_COL.ground,n);
+ lerpColHex(skyUniforms.uSunCol,a.sunCol,NIGHT_COL.sunCol,n);
+ lerpColHex(skyUniforms.uCloudLit,0xffffff,NIGHT_COL.cloudLit,n);
+ lerpColHex(skyUniforms.uCloudShade,0xa7bccf,NIGHT_COL.cloudShade,n);
+ _cA.setHex(a.fog);_cB.setHex(NIGHT_COL.fog);scene.fog.color.copy(_cA.lerp(_cB,n));scene.background.copy(scene.fog.color);
+ scene.fog.density=a.fogDensity*(1+n*.28);
+ // key light, hemisphere, fill & ambient
+ const daySun=3.15,dayHemi=hdriActive?.46:.82,dayAmb=hdriActive?.02:.07,dayFill=hdriActive?.12:.28;
+ sunLight.intensity=daySun*(1-n)+n*.34;
+ _cA.setHex(0xfff0d6);_cB.setHex(0x9bb2e2);sunLight.color.copy(_cA.lerp(_cB,n));
+ hemi.intensity=dayHemi*(1-n)+n*.34;
+ _cA.setHex(0xa3c8ef);_cB.setHex(0x4a6194);hemi.color.copy(_cA.lerp(_cB,n));
+ _cA.setHex(0x77705a);_cB.setHex(0x242b42);hemi.groundColor.copy(_cA.lerp(_cB,n));
+ ambient.intensity=dayAmb*(1-n)+n*.075;
+ fillLight.intensity=dayFill*(1-n)+n*.12;
+ _cA.setHex(0xa8ccf2);_cB.setHex(0x4b62a0);fillLight.color.copy(_cA.lerp(_cB,n));
+ const exposure=a.exposure*(1+n*.16);
+ renderer.toneMappingExposure=exposure;
+ postFX.setGrade(id==='la'?'la':'island',exposure);
+ if(water&&water.material&&water.material.uniforms.waterColor){
+  _cA.setHex(a.water);_cB.setHex(0x081a2c);
+  water.material.uniforms.waterColor.value.copy(_cA.lerp(_cB,n));
+  water.material.uniforms.distortionScale.value=a.distortion;
+ }
+ if(LA&&LA.setNight)LA.setNight(id==='la'?n:0);
+ applyEnvDim(n,force);
+}
+function applyMapAtmosphere(id){
+ applyLighting(true);
+}
+function setNight(on){
+ nightTarget=on?1:0;
+}
+function toggleNight(){
+ setNight(!nightTarget);
+ showToast(nightTarget?'أضواء المدينة تشتعل — وضع الليل':'أشعة الشمس تعود — وضع النهار',2100);
 }
 function resetTransientFX(){
  for(let i=0;i<MAXP;i++)pState[i]=null;
@@ -4450,6 +4512,12 @@ function updateWorld(dt,time){
  if(typeof grassUniforms!=='undefined')grassUniforms.uTime.value=time;
  water.material.uniforms.time.value=time*.55;
  if(activeMapId==='la'&&LA)LA.update(dt,time,camera);
+ if(nightApplied!==nightTarget&&dt>0){
+  const step=dt*.85;
+  nightApplied+=clamp(nightTarget-nightApplied,-step,step);
+  if(Math.abs(nightTarget-nightApplied)<.003)nightApplied=nightTarget;
+  applyLighting();
+ }
  sunLight.position.set(car.x+SUN_OFFSET.x,SUN_OFFSET.y,car.z+SUN_OFFSET.z);
  sunLight.target.position.set(car.x,car.y,car.z);sunLight.target.updateMatrixWorld();
  carReflection.update(time);
@@ -4490,9 +4558,13 @@ function setFXEnabled(v,announce=true){
  if(announce)showToast(fxEnabled?'المؤثرات السينمائية: تشغيل (ضباب عدسة، توهج، تصحيح ألوان)':'المؤثرات السينمائية: إيقاف',1900);
 }
 if(fxBtnEl)fxBtnEl.addEventListener('click',()=>{unlockAudio();setFXEnabled(!fxEnabled);});
+const nightBtnEl=document.querySelector('#nightBtn');
+function syncNightBtn(){if(!nightBtnEl)return;nightBtnEl.classList.toggle('active',nightTarget===1);nightBtnEl.setAttribute('aria-pressed',nightTarget===1?'true':'false');nightBtnEl.title=nightTarget?'وضع النهار (N)':'وضع الليل (N)';nightBtnEl.textContent=nightTarget?'☀':'☾';}
+if(nightBtnEl)nightBtnEl.addEventListener('click',()=>{unlockAudio();toggleNight();syncNightBtn();});
 if(fxPauseBtnEl)fxPauseBtnEl.addEventListener('click',()=>{unlockAudio();setFXEnabled(!fxEnabled,false);});
 applyMapAtmosphere('island');
+syncNightBtn();
 showToast('استمتع بالطريق، لا يوجد أحد غيرك هنا.',3600);
-window.__game={scene,camera,renderer,postFX,car,cam,carReflection,snapCamera,carRoot,colliders,ROAD_SAMPLES,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA}),setFXEnabled,isFXEnabled:()=>fxEnabled};
+window.__game={scene,camera,renderer,postFX,car,cam,carReflection,snapCamera,carRoot,colliders,ROAD_SAMPLES,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA}),setFXEnabled,isFXEnabled:()=>fxEnabled,setNight,toggleNight,getNight:()=>nightApplied,getNightTarget:()=>nightTarget};
 animate();
 if(new URLSearchParams(location.search).get('map')==='la')setTimeout(()=>switchMap('la'),120);
