@@ -4460,6 +4460,7 @@ function setNight(on){
 }
 function toggleNight(){
  setNight(!nightTarget);
+ syncNightBtn();
  showToast(nightTarget?'أضواء المدينة تشتعل — وضع الليل':'أشعة الشمس تعود — وضع النهار',2100);
 }
 function resetTransientFX(){
