@@ -55,7 +55,9 @@ precision highp float;
 varying vec2 vUv;
 uniform sampler2D tScene;
 uniform sampler2D tDepth;
-uniform sampler2D tBloom;
+uniform sampler2D tBloom0;
+uniform sampler2D tBloom1;
+uniform sampler2D tBloom2;
 uniform mat4 uProj;
 uniform mat4 uInvProj;
 uniform mat4 uCamWorld;
@@ -63,7 +65,9 @@ uniform mat4 uView;
 uniform vec2 uTexel;
 uniform float uSSR;
 uniform vec2 uResolution;
-uniform vec2 uBloomTexel;
+uniform vec2 uBloomTexel0;
+uniform vec2 uBloomTexel1;
+uniform vec2 uBloomTexel2;
 uniform float uNear;
 uniform float uFar;
 uniform float uFocus;
@@ -126,11 +130,10 @@ vec3 sampleSceneCA(vec2 uv,vec2 caOff){
   c.b=texture2D(tScene,uv-caOff).b;
   return c;
 }
-vec3 sampleBloom(vec2 uv){
-  vec3 b=texture2D(tBloom,uv).rgb*0.36;
-  vec2 d=uBloomTexel;
-  b+=(texture2D(tBloom,uv+vec2(d.x,0.0)).rgb+texture2D(tBloom,uv-vec2(d.x,0.0)).rgb
-     +texture2D(tBloom,uv+vec2(0.0,d.y)).rgb+texture2D(tBloom,uv-vec2(0.0,d.y)).rgb)*0.16;
+vec3 sampleBloomMip(sampler2D tex,vec2 uv,vec2 d){
+  vec3 b=texture2D(tex,uv).rgb*0.36;
+  b+=(texture2D(tex,uv+vec2(d.x,0.0)).rgb+texture2D(tex,uv-vec2(d.x,0.0)).rgb
+     +texture2D(tex,uv+vec2(0.0,d.y)).rgb+texture2D(tex,uv-vec2(0.0,d.y)).rgb)*0.16;
   return b;
 }
 vec3 viewFromDepth(vec2 uvp,float d){
@@ -260,8 +263,11 @@ void main(){
     col=mix(col,acc/ws,clamp(edge*uSpeedBlur*0.92,0.0,1.0));
   }
 
-  // ---- bloom / halation (slightly warm for a filmic highlight glow) ----
-  col+=sampleBloom(uv)*uBloom*vec3(1.0,0.945,0.875);
+  // ---- bloom / halation: tight emissive core + medium glow + wide cinematic atmosphere ----
+  vec3 bloom=sampleBloomMip(tBloom0,uv,uBloomTexel0)*0.50;
+  bloom+=sampleBloomMip(tBloom1,uv,uBloomTexel1)*0.34;
+  bloom+=sampleBloomMip(tBloom2,uv,uBloomTexel2)*0.26;
+  col+=bloom*uBloom*vec3(1.0,0.945,0.875);
 
   // ---- white balance & exposure in linear light ----
   col*=vec3(1.0+uTemp*0.78,1.0+uTemp*0.08+uTint*0.55,1.0-uTemp*0.82-uTint*0.35);
@@ -302,20 +308,20 @@ const GRADES = {
     contrast: 1.075, saturation: 1.085, vibrance: 0.22,
     lift: 0.022, fade: 0.012,
     shadowTint: [-0.014, 0.008, 0.030], highlightTint: [0.032, 0.016, -0.010],
-    bloom: 0.42, bloomThreshold: 0.92, bloomKnee: 0.55,
+    bloom: 0.58, bloomThreshold: 0.90, bloomKnee: 0.58,
     vignette: 0.27, grain: 0.024, chroma: 0.0022,
     dof: 1.0, focusRange: 11.0, ssr: 0.52
   },
   la: {
     // sun-drenched, photoreal LA look: natural warm daylight, lifted cool shadows,
     // restrained saturation, gentle highlight halation and a creamy lens blur
-    exposure: 1.06, temp: 0.046, tint: -0.004,
-    contrast: 1.075, saturation: 1.05, vibrance: 0.20,
-    lift: 0.013, fade: 0.010,
-    shadowTint: [-0.022, 0.006, 0.042], highlightTint: [0.030, 0.018, -0.008],
-    bloom: 0.38, bloomThreshold: 0.98, bloomKnee: 0.6,
-    vignette: 0.22, grain: 0.018, chroma: 0.0020,
-    dof: 1.18, focusRange: 12.5, ssr: 0.66
+    exposure: 1.055, temp: 0.044, tint: -0.004,
+    contrast: 1.095, saturation: 1.085, vibrance: 0.24,
+    lift: 0.012, fade: 0.009,
+    shadowTint: [-0.026, 0.005, 0.048], highlightTint: [0.036, 0.020, -0.010],
+    bloom: 0.56, bloomThreshold: 0.92, bloomKnee: 0.60,
+    vignette: 0.24, grain: 0.019, chroma: 0.0022,
+    dof: 1.15, focusRange: 12.0, ssr: 0.70
   }
 };
 
@@ -349,12 +355,15 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     ...baseMatOpts, vertexShader: VERT, fragmentShader: COMPOSITE_FRAG,
     defines: { TAPS: isMobile ? 8 : 16, SSR_STEPS: isMobile ? 0 : 12 },
     uniforms: {
-      tScene: { value: null }, tDepth: { value: null }, tBloom: { value: null },
+      tScene: { value: null }, tDepth: { value: null },
+      tBloom0: { value: null }, tBloom1: { value: null }, tBloom2: { value: null },
       uProj: { value: new THREE.Matrix4() }, uInvProj: { value: new THREE.Matrix4() },
       uCamWorld: { value: new THREE.Matrix4() }, uView: { value: new THREE.Matrix4() },
       uTexel: { value: new THREE.Vector2(1, 1) }, uSSR: { value: 0.65 },
       uResolution: { value: new THREE.Vector2(1, 1) },
-      uBloomTexel: { value: new THREE.Vector2(1, 1) },
+      uBloomTexel0: { value: new THREE.Vector2(1, 1) },
+      uBloomTexel1: { value: new THREE.Vector2(1, 1) },
+      uBloomTexel2: { value: new THREE.Vector2(1, 1) },
       uNear: { value: 0.1 }, uFar: { value: 1700 },
       uFocus: { value: 9 }, uFocusRange: { value: 11 },
       uDof: { value: 1 }, uSpeedBlur: { value: 0 },
@@ -386,10 +395,15 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
     stencilBuffer: false, samples: 0
   };
-  const bloomA = new THREE.WebGLRenderTarget(1, 1, bloomOpts);
-  const bloomB = new THREE.WebGLRenderTarget(1, 1, bloomOpts);
+  // three mip levels (1/2, 1/4, 1/8) of separable gaussian blur give the bloom both a bright
+  // emissive core and a wide, soft halation around headlights, neon signs and lit windows
+  const bloomMips = [0, 1, 2].map(() => ({
+    a: new THREE.WebGLRenderTarget(1, 1, bloomOpts),
+    b: new THREE.WebGLRenderTarget(1, 1, bloomOpts),
+    w: 1, h: 1
+  }));
 
-  let pixelW = 1, pixelH = 1, bloomW = 1, bloomH = 1;
+  let pixelW = 1, pixelH = 1;
   let enabled = true;
   let gradeName = 'island';
   let gradeExposure = 1.0;
@@ -405,11 +419,11 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     u.uLift.value = g.lift; u.uFade.value = g.fade;
     u.uShadowTint.value.fromArray(g.shadowTint);
     u.uHighlightTint.value.fromArray(g.highlightTint);
-    u.uBloom.value = g.bloom * (1 + n * 0.55);
+    u.uBloom.value = g.bloom * (1 + n * 0.85);
     u.uVignette.value = g.vignette * (1 + n * 0.16); u.uGrain.value = g.grain * (1 - n * 0.22); u.uChroma.value = g.chroma;
     u.uDof.value = g.dof; u.uFocusRange.value = g.focusRange * (1 + n * 0.12);
     u.uSSR.value = isMobile ? 0.0 : (g.ssr || 0);
-    brightMat.uniforms.uThreshold.value = g.bloomThreshold * (1 - n * 0.14);
+    brightMat.uniforms.uThreshold.value = g.bloomThreshold * (1 - n * 0.20);
     brightMat.uniforms.uKnee.value = g.bloomKnee;
   }
 
@@ -424,13 +438,18 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     const dpr = pr || renderer.getPixelRatio();
     pixelW = Math.max(2, Math.floor(w * dpr));
     pixelH = Math.max(2, Math.floor(h * dpr));
-    bloomW = Math.max(2, Math.floor(pixelW * 0.5));
-    bloomH = Math.max(2, Math.floor(pixelH * 0.5));
     sceneRT.setSize(pixelW, pixelH);
-    bloomA.setSize(bloomW, bloomH);
-    bloomB.setSize(bloomW, bloomH);
+    for (let i = 0; i < bloomMips.length; i++) {
+      const m = bloomMips[i];
+      const div = 2 << i;
+      m.w = Math.max(2, Math.floor(pixelW / div));
+      m.h = Math.max(2, Math.floor(pixelH / div));
+      m.a.setSize(m.w, m.h);
+      m.b.setSize(m.w, m.h);
+      const texel = compositeMat.uniforms['uBloomTexel' + i].value;
+      texel.set(1 / m.w, 1 / m.h);
+    }
     compositeMat.uniforms.uResolution.value.set(pixelW, pixelH);
-    compositeMat.uniforms.uBloomTexel.value.set(1 / bloomW, 1 / bloomH);
     brightMat.uniforms.uTexel.value.set(1 / pixelW, 1 / pixelH);
     compositeMat.uniforms.uTexel.value.set(1 / pixelW, 1 / pixelH);
   }
@@ -464,30 +483,46 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     u.uCamWorld.value.copy(camera.matrixWorld);
     u.uView.value.copy(camera.matrixWorldInverse);
 
-    // 2) bright pass + blur pyramid at half resolution
+    // 2) bright pass + 3-level blur pyramid (half → quarter → eighth resolution)
     brightMat.uniforms.tDiffuse.value = sceneRT.texture;
-    drawQuad(brightMat, bloomA);
-    const bw = 1 / bloomW, bh = 1 / bloomH;
-    blurMat.uniforms.tDiffuse.value = bloomA.texture;
-    blurMat.uniforms.uStep.value.set(bw * 1.0, 0);
-    drawQuad(blurMat, bloomB);
-    blurMat.uniforms.tDiffuse.value = bloomB.texture;
-    blurMat.uniforms.uStep.value.set(0, bh * 1.0);
-    drawQuad(blurMat, bloomA);
-    if (!isMobile) {
-      // second, wider pass gives a softer cinematic halation
-      blurMat.uniforms.tDiffuse.value = bloomA.texture;
-      blurMat.uniforms.uStep.value.set(bw * 2.2, 0);
-      drawQuad(blurMat, bloomB);
-      blurMat.uniforms.tDiffuse.value = bloomB.texture;
-      blurMat.uniforms.uStep.value.set(0, bh * 2.2);
-      drawQuad(blurMat, bloomA);
+    drawQuad(brightMat, bloomMips[0].a);
+    for (let i = 0; i < bloomMips.length; i++) {
+      const m = bloomMips[i];
+      const tw = 1 / m.w, th = 1 / m.h;
+      if (i === 0) {
+        blurMat.uniforms.tDiffuse.value = m.a.texture;
+        blurMat.uniforms.uStep.value.set(tw * 1.0, 0);
+        drawQuad(blurMat, m.b);
+        blurMat.uniforms.tDiffuse.value = m.b.texture;
+        blurMat.uniforms.uStep.value.set(0, th * 1.0);
+        drawQuad(blurMat, m.a);
+        if (!isMobile) {
+          // second, wider pass gives the core a softer cinematic halation
+          blurMat.uniforms.tDiffuse.value = m.a.texture;
+          blurMat.uniforms.uStep.value.set(tw * 2.4, 0);
+          drawQuad(blurMat, m.b);
+          blurMat.uniforms.tDiffuse.value = m.b.texture;
+          blurMat.uniforms.uStep.value.set(0, th * 2.4);
+          drawQuad(blurMat, m.a);
+        }
+      } else {
+        const prev = bloomMips[i - 1];
+        // downsample the previous mip with a horizontal blur, then blur vertically
+        blurMat.uniforms.tDiffuse.value = prev.a.texture;
+        blurMat.uniforms.uStep.value.set((1 / prev.w) * 1.15, 0);
+        drawQuad(blurMat, m.b);
+        blurMat.uniforms.tDiffuse.value = m.b.texture;
+        blurMat.uniforms.uStep.value.set(0, th * 1.55);
+        drawQuad(blurMat, m.a);
+      }
     }
 
     // 3) composite to screen
     u.tScene.value = sceneRT.texture;
     u.tDepth.value = depthTex;
-    u.tBloom.value = bloomA.texture;
+    u.tBloom0.value = bloomMips[0].a.texture;
+    u.tBloom1.value = bloomMips[1].a.texture;
+    u.tBloom2.value = bloomMips[2].a.texture;
     u.uNear.value = camera.near;
     u.uFar.value = camera.far;
     if (state.focus !== undefined) u.uFocus.value = state.focus;
@@ -512,9 +547,9 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     get hdr() { return hdrOK; },
     get samples() { return maxSamples; },
     uniforms: compositeMat.uniforms,
-    targets: { sceneRT, bloomA, bloomB },
+    targets: { sceneRT, bloomMips },
     dispose() {
-      sceneRT.dispose(); bloomA.dispose(); bloomB.dispose(); depthTex.dispose();
+      sceneRT.dispose(); bloomMips.forEach(m => { m.a.dispose(); m.b.dispose(); }); depthTex.dispose();
       quadGeo.dispose(); brightMat.dispose(); blurMat.dispose(); compositeMat.dispose();
     }
   };

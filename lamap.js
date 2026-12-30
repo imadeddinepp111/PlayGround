@@ -2231,6 +2231,99 @@ export function buildLosAngelesWorld(ctx){
     }
    }
   }
+  // ---------- fire escapes on older masonry walk-ups ----------
+  if(!lowSpec&&!resiHouse&&!hasTier&&(family==='resid'||family==='office')&&h>=10.2&&h<=27&&opts.units!==false&&!opts.crown&&rand()<.30){
+   const fh=family==='resid'?3.05:3.7;
+   const totalFloors=Math.floor(h/fh);
+   const flights=Math.min(lowSpec?1:totalFloors-1,2+Math.floor(rand()*2));
+   if(flights>=1&&totalFloors>=2){
+    const sx=rand()<.5?-1:1;
+    const pw=1.62,pd=.72,fz0=(rand()-.5)*Math.max(.2,d-2.8);
+    const startF=Math.max(1,1+Math.floor(rand()*Math.max(1,totalFloors-flights-1)));
+    const iron=0x2a3034,deck=0x353c40;
+    for(let fi=0;fi<flights;fi++){
+     const fy=(startF+fi)*fh+.16;
+     if(fy+1.05>h-.35)break;
+     // grated landing deck + perimeter railings
+     inBuilding('metal',new THREE.BoxGeometry(pd,.055,pw),sx*(w/2+pd/2-.02),fy,fz0,deck);
+     const rx2=sx*(w/2+pd-.05);
+     inBuilding('metal',new THREE.BoxGeometry(.045,.045,pw),rx2,fy+.98,fz0,iron);
+     inBuilding('metal',new THREE.BoxGeometry(.045,.045,pw),rx2,fy+.52,fz0,iron);
+     for(let k=0;k<6;k++){
+      const zk=fz0-pw/2+k*pw/5;
+      inBuilding('metal',new THREE.BoxGeometry(.032,.98,.032),rx2,fy+.49,zk,iron);
+     }
+     for(const zz of [fz0-pw/2+.03,fz0+pw/2-.03])inBuilding('metal',new THREE.BoxGeometry(pd,.045,.045),sx*(w/2+pd/2-.02),fy+.98,zz,iron);
+     // diagonal stair run connecting this landing to the one above
+     if(fi<flights-1){
+      const zA=fz0-pw*.4,zB=fz0+pw*.4,zm=(zA+zB)/2,dy=fh;
+      const len=Math.hypot(dy,zB-zA),ang=Math.atan2(dy,zB-zA);
+      const sxm=sx*(w/2+pd*.42);
+      const stringer=new THREE.BoxGeometry(.56,.06,len);
+      stringer.rotateX(-ang);
+      inBuilding('metal',stringer,sxm,fy+dy/2,zm,deck);
+      const rail=new THREE.BoxGeometry(.035,.035,len);
+      rail.rotateX(-ang);
+      inBuilding('metal',rail,sxm-.29,fy+dy/2+.55,zm,iron);
+      // a few visible treads along the flight
+      for(let k=1;k<=3;k++){
+       const tt=k/4;
+       const tg=new THREE.BoxGeometry(.58,.045,.22);
+       tg.rotateX(-ang);
+       inBuilding('metal',tg,sxm,fy+dy*tt,zm+(zB-zA)*(tt-.5),iron);
+      }
+     }
+    }
+   }
+  }
+
+  // ---------- flat-roof character: parapet rails, antenna masts & satellite dishes ----------
+  if(!lowSpec&&!resiHouse&&opts.units!==false&&!opts.crown&&h>=5.5){
+   const roofTop=h+.55;
+   // low parapet lip turns the flat roof cap into a finished roofline on residential & office blocks
+   if((family==='resid'||family==='office')&&w>=5&&d>=5&&rand()<.55){
+    const ph=.34,pt=.16;
+    inBuilding('solid',new THREE.BoxGeometry(w+.2,ph,pt),0,roofTop+ph/2,d/2 - pt/2,0xe2dccf);
+    inBuilding('solid',new THREE.BoxGeometry(w+.2,ph,pt),0,roofTop+ph/2,-d/2 + pt/2,0xe2dccf);
+    inBuilding('solid',new THREE.BoxGeometry(pt,ph,d+.2),w/2 - pt/2,roofTop+ph/2,0,0xe2dccf);
+    inBuilding('solid',new THREE.BoxGeometry(pt,ph,d+.2),-w/2 + pt/2,roofTop+ph/2,0,0xe2dccf);
+   }
+   // roof-mounted TV aerials on mid-rise blocks
+   if((family==='resid'||family==='office'||family==='glass')&&h>=8&&rand()<.34){
+    const ax=(rand()-.5)*Math.max(.1,w-1.7),az=(rand()-.5)*Math.max(.1,d-1.7);
+    const ah=1.7+rand()*2.7;
+    inBuilding('metal',new THREE.CylinderGeometry(.032,.055,ah,6),ax,roofTop+ah/2,az,0x545b5f);
+    const cross=new THREE.BoxGeometry(.95,.035,.035);
+    inBuilding('metal',cross,ax,roofTop+ah*.72,az,0x666d71);
+    const cross2=new THREE.BoxGeometry(.62,.03,.03);
+    inBuilding('metal',cross2,ax,roofTop+ah*.88,az,0x666d71);
+    const cross3=new THREE.BoxGeometry(.34,.03,.03);
+    inBuilding('metal',cross3,ax,roofTop+ah*.98,az,0x666d71);
+    inBuilding('glow',new THREE.SphereGeometry(.075,6,5),ax,roofTop+ah+.05,az,0xff4f3d);
+   }
+   // rooftop satellite dish on some apartments
+   if(family==='resid'&&h>=7&&rand()<.26){
+    const dx2=(rand()-.5)*Math.max(.1,w-1.9),dz2=(rand()-.5)*Math.max(.1,d-1.9);
+    const dish=new THREE.SphereGeometry(.46,10,6,0,Math.PI*2,0,Math.PI*.44);
+    dish.rotateX(-1.02);dish.translate(dx2,roofTop+.58,dz2);
+    inBuilding('solid',dish,0,0,0,0xcfd3cf);
+    inBuilding('metal',new THREE.CylinderGeometry(.028,.04,.52,6),dx2,roofTop+.26,dz2,0x4b5256);
+    inBuilding('metal',new THREE.CylinderGeometry(.016,.016,.42,5),dx2+.06,roofTop+.62,dz2+.05,0x545b5f);
+   }
+   // rooftop clotheslines / solar water panels on low apartments
+   if(family==='resid'&&h>=6&&h<22&&rand()<.24){
+    const pw2=Math.min(2.6,w*.34),pd2=Math.min(1.3,d*.24);
+    const px2=(rand()-.5)*Math.max(.1,w-pw2-1.0),pz2=(rand()-.5)*Math.max(.1,d-pd2-1.0);
+    const panel=new THREE.BoxGeometry(pw2,.09,pd2);
+    panel.rotateX(-.42);panel.translate(px2,roofTop+.42,pz2);
+    inBuilding('glass',panel,0,0,0,0x33424c);
+    for(const ox of [-pw2*.34,pw2*.34]){
+     inBuilding('metal',new THREE.BoxGeometry(.07,.42,.07),px2+ox,roofTop+.21,pz2-pd2*.36,0x4d5559);
+     inBuilding('metal',new THREE.BoxGeometry(.07,.62,.07),px2+ox,roofTop+.31,pz2+pd2*.36,0x4d5559);
+    }
+   }
+  }
+
   // ---------- rooftop hero billboards facing the boulevard ----------
   if(!resiHouse&&!hasTier&&opts.units!==false&&!opts.crown&&h>=8&&h<=27&&d>=9.2&&rand()<.12){
    const bw=Math.min(d-1.6,7.4),bh=bw*.5;
@@ -4845,20 +4938,20 @@ export function buildLosAngelesWorld(ctx){
 
  function setNight(f){
   const n=clamp(typeof f==='number'?f:0,0,1);
-  MAT.glass.emissiveIntensity=1.45*n;
-  MAT.office.emissiveIntensity=1.32*n;
-  MAT.resid.emissiveIntensity=1.25*n;
-  MAT.indus.emissiveIntensity=1.05*n;
-  MAT.storefront.emissiveIntensity=.32+n*1.18;
-  MAT.signs.emissiveIntensity=.30+n*1.35;
-  MAT.signsV.emissiveIntensity=.45+n*1.55;
-  MAT.billboards.emissiveIntensity=.16+n*1.05;
+  MAT.glass.emissiveIntensity=2.05*n;
+  MAT.office.emissiveIntensity=1.90*n;
+  MAT.resid.emissiveIntensity=1.80*n;
+  MAT.indus.emissiveIntensity=1.50*n;
+  MAT.storefront.emissiveIntensity=.42+n*1.62;
+  MAT.signs.emissiveIntensity=.40+n*1.95;
+  MAT.signsV.emissiveIntensity=.58+n*2.15;
+  MAT.billboards.emissiveIntensity=.22+n*1.35;
   MAT.glow.color.setScalar(.86+.14*n);
   MAT.windowGlow.visible=n>0.015;
   MAT.windowGlow.opacity=clamp(n*.97,0,1);
   MAT.windowGlow.color.setScalar(.52+n*.52);
-  for(let i=0;i<signLits.length;i++)signLits[i].emissiveIntensity=.18+n*1.15;
-  MAT.pool.emissiveIntensity=.05+n*.36;
+  for(let i=0;i<signLits.length;i++)signLits[i].emissiveIntensity=.24+n*1.80;
+  MAT.pool.emissiveIntensity=.06+n*.50;
   MAT.lightPool.visible=n>0.02;
   MAT.lightPool.opacity=clamp(n*.7,0,1);
   MAT.lightPool.color.setScalar(.55+n*.6);
