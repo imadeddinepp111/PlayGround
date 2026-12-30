@@ -260,8 +260,8 @@ void main(){
     col=mix(col,acc/ws,clamp(edge*uSpeedBlur*0.92,0.0,1.0));
   }
 
-  // ---- bloom / halation ----
-  col+=sampleBloom(uv)*uBloom;
+  // ---- bloom / halation (slightly warm for a filmic highlight glow) ----
+  col+=sampleBloom(uv)*uBloom*vec3(1.0,0.945,0.875);
 
   // ---- white balance & exposure in linear light ----
   col*=vec3(1.0+uTemp*0.78,1.0+uTemp*0.08+uTint*0.55,1.0-uTemp*0.82-uTint*0.35);
@@ -307,13 +307,15 @@ const GRADES = {
     dof: 1.0, focusRange: 11.0, ssr: 0.52
   },
   la: {
-    exposure: 1.03, temp: 0.068, tint: -0.006,
-    contrast: 1.095, saturation: 1.10, vibrance: 0.26,
-    lift: 0.016, fade: 0.016,
-    shadowTint: [-0.020, 0.008, 0.036], highlightTint: [0.040, 0.021, -0.013],
-    bloom: 0.46, bloomThreshold: 0.90, bloomKnee: 0.55,
-    vignette: 0.29, grain: 0.022, chroma: 0.0026,
-    dof: 1.08, focusRange: 11.0, ssr: 0.6
+    // sun-drenched, photoreal LA look: natural warm daylight, lifted cool shadows,
+    // restrained saturation, gentle highlight halation and a creamy lens blur
+    exposure: 1.06, temp: 0.046, tint: -0.004,
+    contrast: 1.075, saturation: 1.05, vibrance: 0.20,
+    lift: 0.013, fade: 0.010,
+    shadowTint: [-0.022, 0.006, 0.042], highlightTint: [0.030, 0.018, -0.008],
+    bloom: 0.38, bloomThreshold: 0.98, bloomKnee: 0.6,
+    vignette: 0.22, grain: 0.018, chroma: 0.0020,
+    dof: 1.18, focusRange: 12.5, ssr: 0.66
   }
 };
 
@@ -345,7 +347,7 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
   });
   const compositeMat = new THREE.ShaderMaterial({
     ...baseMatOpts, vertexShader: VERT, fragmentShader: COMPOSITE_FRAG,
-    defines: { TAPS: isMobile ? 8 : 14, SSR_STEPS: isMobile ? 0 : 12 },
+    defines: { TAPS: isMobile ? 8 : 16, SSR_STEPS: isMobile ? 0 : 12 },
     uniforms: {
       tScene: { value: null }, tDepth: { value: null }, tBloom: { value: null },
       uProj: { value: new THREE.Matrix4() }, uInvProj: { value: new THREE.Matrix4() },
@@ -391,27 +393,30 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
   let enabled = true;
   let gradeName = 'island';
   let gradeExposure = 1.0;
+  let gradeNight = 0.0;
 
   function applyGradeUniforms() {
     const g = GRADES[gradeName] || GRADES.island;
     const u = compositeMat.uniforms;
+    const n = gradeNight;
     u.uExposure.value = g.exposure * gradeExposure;
-    u.uTemp.value = g.temp; u.uTint.value = g.tint;
-    u.uContrast.value = g.contrast; u.uSaturation.value = g.saturation; u.uVibrance.value = g.vibrance;
+    u.uTemp.value = g.temp * (1 - n * 0.38); u.uTint.value = g.tint;
+    u.uContrast.value = g.contrast * (1 + n * 0.025); u.uSaturation.value = g.saturation * (1 - n * 0.045); u.uVibrance.value = g.vibrance;
     u.uLift.value = g.lift; u.uFade.value = g.fade;
     u.uShadowTint.value.fromArray(g.shadowTint);
     u.uHighlightTint.value.fromArray(g.highlightTint);
-    u.uBloom.value = g.bloom;
-    u.uVignette.value = g.vignette; u.uGrain.value = g.grain; u.uChroma.value = g.chroma;
-    u.uDof.value = g.dof; u.uFocusRange.value = g.focusRange;
+    u.uBloom.value = g.bloom * (1 + n * 0.55);
+    u.uVignette.value = g.vignette * (1 + n * 0.16); u.uGrain.value = g.grain * (1 - n * 0.22); u.uChroma.value = g.chroma;
+    u.uDof.value = g.dof; u.uFocusRange.value = g.focusRange * (1 + n * 0.12);
     u.uSSR.value = isMobile ? 0.0 : (g.ssr || 0);
-    brightMat.uniforms.uThreshold.value = g.bloomThreshold;
+    brightMat.uniforms.uThreshold.value = g.bloomThreshold * (1 - n * 0.14);
     brightMat.uniforms.uKnee.value = g.bloomKnee;
   }
 
-  function setGrade(name, exposure = 1.0) {
+  function setGrade(name, exposure = 1.0, night = 0.0) {
     if (GRADES[name]) gradeName = name;
     gradeExposure = exposure;
+    gradeNight = Math.min(1, Math.max(0, +night || 0));
     applyGradeUniforms();
   }
 
@@ -445,10 +450,14 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
       return;
     }
     const u = compositeMat.uniforms;
-    // 1) scene -> linear HDR target (tone mapping is skipped automatically for render targets)
+    // 1) scene -> linear HDR target. Three applies tone mapping even to render targets, so
+    // switch it off for the HDR pass and let the composite shader do exposure + ACES once.
+    const prevToneMapping = renderer.toneMapping;
+    renderer.toneMapping = THREE.NoToneMapping;
     renderer.setRenderTarget(sceneRT);
     renderer.clear();
     renderer.render(scene, camera);
+    renderer.toneMapping = prevToneMapping;
 
     u.uProj.value.copy(camera.projectionMatrix);
     u.uInvProj.value.copy(camera.projectionMatrixInverse);
