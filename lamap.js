@@ -1029,35 +1029,95 @@ export function buildLosAngelesWorld(ctx){
   ];
   cells.forEach((draw,i)=>{const c=i%2,r=Math.floor(i/2),x=c*cw,y=r*ch;g.save();g.beginPath();g.rect(x,y,cw,ch);g.clip();draw(x,y);g.restore();});
  });
+ // RGBA curtain-wall glazing for enterable glass towers: clear tinted vision panes (low alpha) between
+ // opaque spandrels and mullions so real interior floors, furniture and lights read through the façade,
+ // while the physical material adds crisp sky / street reflections across every pane.
+ TEX.glassClear=canvasTex(512,512,(g,w,h)=>{
+  g.clearRect(0,0,w,h);
+  const cell=128;
+  for(let r=0;r<4;r++)for(let c=0;c<4;c++){
+   const x0=c*cell,y0=r*cell;
+   const rnd=seeded(4200+c*53+r*97),v=rnd(),v2=rnd(),v3=rnd();
+   const px=x0+5,py=y0+5,pw=cell-10,ph=cell-10;
+   // clear tinted vision glass: cool sky wash at the top, warmer city bounce lower down
+   const gr=g.createLinearGradient(0,py,0,py+ph);
+   const dark=v>.76;
+   gr.addColorStop(0,dark?'rgba(98,140,168,.38)':'rgba(162,204,230,.30)');
+   gr.addColorStop(.40,dark?'rgba(72,112,138,.28)':'rgba(116,164,192,.19)');
+   gr.addColorStop(.74,dark?'rgba(54,88,112,.32)':'rgba(78,118,144,.23)');
+   gr.addColorStop(1,dark?'rgba(30,52,70,.38)':'rgba(42,70,92,.33)');
+   g.fillStyle=gr;g.fillRect(px,py,pw,ph);
+   g.save();g.beginPath();g.rect(px,py,pw,ph);g.clip();
+   // slanted sky reflection band + secondary narrow glint (complements the live env-map reflection)
+   g.fillStyle=`rgba(236,248,255,${.035+v2*.035})`;
+   g.beginPath();g.moveTo(px+pw*.08,py);g.lineTo(px+pw*.42,py);g.lineTo(px+pw*.90,py+ph);g.lineTo(px+pw*.56,py+ph);g.closePath();g.fill();
+   g.fillStyle='rgba(255,255,255,.028)';
+   g.beginPath();g.moveTo(px+pw*.60,py);g.lineTo(px+pw*.70,py);g.lineTo(px+pw*.98,py+ph*.62);g.lineTo(px+pw*.90,py+ph*.62);g.closePath();g.fill();
+   // horizontal skyline bounce near the horizon line
+   const hz=g.createLinearGradient(0,py+ph*.52,0,py+ph*.78);
+   hz.addColorStop(0,'rgba(255,236,206,0)');hz.addColorStop(.5,`rgba(255,236,206,${.032+v3*.03})`);hz.addColorStop(1,'rgba(255,236,206,0)');
+   g.fillStyle=hz;g.fillRect(px,py+ph*.52,pw,ph*.26);
+   // a few partly lowered roller blinds for lived-in variety (interior still reads below them)
+   if(v3>.74&&v3<.9){
+    const drop=ph*(.22+v2*.34);
+    g.fillStyle='rgba(226,218,202,.58)';g.fillRect(px,py,pw,drop);
+    for(let ly=py+4;ly<py+drop;ly+=5){g.fillStyle='rgba(96,90,82,.16)';g.fillRect(px,ly,pw,1.1);}
+    g.fillStyle='rgba(80,76,70,.5)';g.fillRect(px,py+drop-2,pw,2);
+   }
+   g.restore();
+   // opaque insulated spandrel band along the bottom of each storey
+   const spH=ph*.17;
+   const sp=g.createLinearGradient(0,py+ph-spH,0,py+ph);
+   sp.addColorStop(0,'#405462');sp.addColorStop(.32,'#2b3b45');sp.addColorStop(1,'#18242c');
+   g.globalAlpha=.98;g.fillStyle=sp;g.fillRect(x0,py+ph-spH,cell,spH);
+   g.globalAlpha=1;
+   g.fillStyle='rgba(232,246,252,.28)';g.fillRect(x0,py+ph-spH,cell,1.6);
+   g.fillStyle='rgba(0,0,0,.36)';g.fillRect(x0,py+ph-spH-2.2,cell,2.2);
+   // anodised mullions, transom & centre glazing bar (opaque, catch a thin edge highlight)
+   g.fillStyle='#1a262d';g.fillRect(x0,0,5,cell);g.fillRect(x0+cell-5,0,5,cell);
+   g.fillStyle='rgba(26,38,45,.92)';g.fillRect(x0+cell*.5-1.2,py,2.4,ph-spH);
+   g.fillStyle='rgba(28,40,47,.88)';g.fillRect(x0,py+ph-spH-1.4,cell,2.6);
+   g.fillStyle='rgba(238,248,254,.24)';g.fillRect(x0+5,y0+2,cell-10,1.5);
+   g.fillStyle='rgba(96,124,138,.30)';g.fillRect(x0+2,y0,1.4,cell);
+   g.fillStyle='rgba(176,206,220,.16)';g.fillRect(x0+cell-4.2,y0+2,1,cell-4);
+  }
+ });
 
  const MAT={};
- MAT.terrain=new THREE.MeshStandardMaterial({vertexColors:true,map:TEX.ground,normalMap:PB.groundN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:PB.groundR,roughness:1,metalness:0,envMapIntensity:.28});
+ MAT.terrain=new THREE.MeshStandardMaterial({vertexColors:true,map:TEX.ground,normalMap:PB.groundN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:PB.groundR,roughness:1,metalness:0,envMapIntensity:.30});
  TEX.ground.repeat.set(1,1);
  const roadMatDef=(map,rN=PB.roadN,roughMap=PB.roadR,env=.42)=>({map,normalMap:rN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:roughMap,vertexColors:true,roughness:1,metalness:.04,envMapIntensity:env,polygonOffset:true,polygonOffsetFactor:-1});
- MAT.freeway=new THREE.MeshStandardMaterial(roadMatDef(TEX.road_freeway,PB.roadN,PB.roadR,.34));
- MAT.highway=new THREE.MeshStandardMaterial(roadMatDef(TEX.road_highway,PB.roadN,PB.roadR,.30));
- MAT.arterial=new THREE.MeshStandardMaterial(roadMatDef(TEX.road_arterial,PB.roadN,PB.roadR,.27));
- MAT.street=new THREE.MeshStandardMaterial(roadMatDef(TEX.road_street,PB.roadN,PB.roadR,.23));
- MAT.dirt=new THREE.MeshStandardMaterial({map:TEX.road_dirt,normalMap:PB.dirtN,normalScale:new THREE.Vector2(.8,.8),roughnessMap:PB.dirtR,vertexColors:true,roughness:1,metalness:0,envMapIntensity:.12});
+ MAT.freeway=new THREE.MeshStandardMaterial(roadMatDef(TEX.road_freeway,PB.roadN,PB.roadR,.42));
+ MAT.highway=new THREE.MeshStandardMaterial(roadMatDef(TEX.road_highway,PB.roadN,PB.roadR,.38));
+ MAT.arterial=new THREE.MeshStandardMaterial(roadMatDef(TEX.road_arterial,PB.roadN,PB.roadR,.35));
+ MAT.street=new THREE.MeshStandardMaterial(roadMatDef(TEX.road_street,PB.roadN,PB.roadR,.32));
+ MAT.dirt=new THREE.MeshStandardMaterial({map:TEX.road_dirt,normalMap:PB.dirtN,normalScale:new THREE.Vector2(.8,.8),roughnessMap:PB.dirtR,vertexColors:true,roughness:1,metalness:0,envMapIntensity:.16});
  MAT.dirt.laDirt=true;
  // Material keys are bucket names; road buckets use the same names as MAT above.
- MAT.sidewalk=new THREE.MeshStandardMaterial({map:TEX.sidewalk,normalMap:PB.sideN,normalScale:new THREE.Vector2(.8,.8),roughnessMap:PB.sideR,roughness:1,vertexColors:true,metalness:0,envMapIntensity:.26});
+ MAT.sidewalk=new THREE.MeshStandardMaterial({map:TEX.sidewalk,normalMap:PB.sideN,normalScale:new THREE.Vector2(.8,.8),roughnessMap:PB.sideR,roughness:1,vertexColors:true,metalness:0,envMapIntensity:.32});
  // physically based façade sets: colour map + aligned roughness + recessed-relief normal map
- MAT.glass=new THREE.MeshPhysicalMaterial({map:TEX.glass,normalMap:PB.glassN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:PB.glassR,roughness:1,metalness:.72,clearcoat:.7,clearcoatRoughness:.06,envMapIntensity:1.9,vertexColors:true,emissive:0xffffff,emissiveMap:TEX.glassE,emissiveIntensity:0});
- MAT.office=new THREE.MeshStandardMaterial({map:TEX.office,normalMap:PB.officeN,normalScale:new THREE.Vector2(.65,.65),roughnessMap:PB.officeR,vertexColors:true,roughness:1,metalness:.08,envMapIntensity:.48,emissive:0xffffff,emissiveMap:TEX.officeE,emissiveIntensity:0});
- MAT.resid=new THREE.MeshStandardMaterial({map:TEX.resid,normalMap:PB.residN,normalScale:new THREE.Vector2(.65,.65),roughnessMap:PB.residR,vertexColors:true,roughness:1,metalness:.03,envMapIntensity:.36,emissive:0xffffff,emissiveMap:TEX.residE,emissiveIntensity:0});
- MAT.indus=new THREE.MeshStandardMaterial({map:TEX.indus,normalMap:PB.indusN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:PB.indusR,vertexColors:true,roughness:1,metalness:.26,envMapIntensity:.46,emissive:0xffffff,emissiveMap:TEX.indusE,emissiveIntensity:0});
- MAT.runway=new THREE.MeshStandardMaterial({map:TEX.runway,normalMap:PB.roadN,normalScale:new THREE.Vector2(.4,.4),roughnessMap:PB.roadR,vertexColors:true,roughness:1,metalness:0,envMapIntensity:.3});
- MAT.container=new THREE.MeshStandardMaterial({map:TEX.container,normalMap:PB.metalN,normalScale:new THREE.Vector2(.6,.6),roughnessMap:PB.solidR,vertexColors:true,roughness:1,metalness:.24,envMapIntensity:.38});
- MAT.shingle=new THREE.MeshStandardMaterial({map:TEX.shingle,normalMap:PB.roofN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:PB.roofR,roughness:1,metalness:0,vertexColors:true,envMapIntensity:.22});
- MAT.roof=new THREE.MeshStandardMaterial({map:TEX.roofC,normalMap:PB.roofN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:PB.roofR,roughness:1,metalness:0,vertexColors:true,envMapIntensity:.26});
- MAT.concrete=new THREE.MeshStandardMaterial({map:TEX.concreteC,normalMap:PB.concN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:PB.concR,roughness:1,metalness:0,vertexColors:true,envMapIntensity:.32});
- MAT.metal=new THREE.MeshStandardMaterial({normalMap:PB.metalN,normalScale:new THREE.Vector2(.5,.5),roughnessMap:PB.metalR,roughness:1,metalness:.82,vertexColors:true,envMapIntensity:1.15});
- MAT.foliage=new THREE.MeshStandardMaterial({normalMap:PB.folN,normalScale:new THREE.Vector2(.6,.6),roughnessMap:PB.folR,roughness:1,metalness:0,vertexColors:true,side:THREE.DoubleSide,envMapIntensity:.26});
+ MAT.glass=new THREE.MeshPhysicalMaterial({map:TEX.glass,normalMap:PB.glassN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:PB.glassR,roughness:1,metalness:.72,clearcoat:.7,clearcoatRoughness:.06,envMapIntensity:2.15,vertexColors:true,emissive:0xffffff,emissiveMap:TEX.glassE,emissiveIntensity:0});
+ // see-through curtain wall for enterable glass towers: live env-map reflections over tinted panes
+ MAT.glassClear=new THREE.MeshPhysicalMaterial({map:TEX.glassClear,normalMap:PB.glassN,normalScale:new THREE.Vector2(.5,.5),roughnessMap:PB.glassR,roughness:1,metalness:.52,clearcoat:1,clearcoatRoughness:.03,envMapIntensity:3.15,vertexColors:true,transparent:true,opacity:1,depthWrite:false,side:THREE.DoubleSide,emissive:0xffffff,emissiveMap:TEX.glassE,emissiveIntensity:0});
+ // invisible shell that only writes to the shadow map, so towers shade their own interiors & the street
+ MAT.glassShadow=new THREE.MeshBasicMaterial({colorWrite:false,depthWrite:false});
+ // real tower interiors behind the clear glass: matte fit-out + self-lit luminaires
+ MAT.interior=new THREE.MeshStandardMaterial({color:0xd6d2ca,vertexColors:true,roughness:.84,metalness:.02,envMapIntensity:.34});
+ MAT.interiorGlow=new THREE.MeshBasicMaterial({vertexColors:true,toneMapped:true});
+ MAT.office=new THREE.MeshStandardMaterial({map:TEX.office,normalMap:PB.officeN,normalScale:new THREE.Vector2(.65,.65),roughnessMap:PB.officeR,vertexColors:true,roughness:1,metalness:.08,envMapIntensity:.52,emissive:0xffffff,emissiveMap:TEX.officeE,emissiveIntensity:0});
+ MAT.resid=new THREE.MeshStandardMaterial({map:TEX.resid,normalMap:PB.residN,normalScale:new THREE.Vector2(.65,.65),roughnessMap:PB.residR,vertexColors:true,roughness:1,metalness:.03,envMapIntensity:.40,emissive:0xffffff,emissiveMap:TEX.residE,emissiveIntensity:0});
+ MAT.indus=new THREE.MeshStandardMaterial({map:TEX.indus,normalMap:PB.indusN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:PB.indusR,vertexColors:true,roughness:1,metalness:.26,envMapIntensity:.50,emissive:0xffffff,emissiveMap:TEX.indusE,emissiveIntensity:0});
+ MAT.runway=new THREE.MeshStandardMaterial({map:TEX.runway,normalMap:PB.roadN,normalScale:new THREE.Vector2(.4,.4),roughnessMap:PB.roadR,vertexColors:true,roughness:1,metalness:0,envMapIntensity:.34});
+ MAT.container=new THREE.MeshStandardMaterial({map:TEX.container,normalMap:PB.metalN,normalScale:new THREE.Vector2(.6,.6),roughnessMap:PB.solidR,vertexColors:true,roughness:1,metalness:.24,envMapIntensity:.46});
+ MAT.shingle=new THREE.MeshStandardMaterial({map:TEX.shingle,normalMap:PB.roofN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:PB.roofR,roughness:1,metalness:0,vertexColors:true,envMapIntensity:.26});
+ MAT.roof=new THREE.MeshStandardMaterial({map:TEX.roofC,normalMap:PB.roofN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:PB.roofR,roughness:1,metalness:0,vertexColors:true,envMapIntensity:.30});
+ MAT.concrete=new THREE.MeshStandardMaterial({map:TEX.concreteC,normalMap:PB.concN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:PB.concR,roughness:1,metalness:0,vertexColors:true,envMapIntensity:.36});
+ MAT.metal=new THREE.MeshStandardMaterial({normalMap:PB.metalN,normalScale:new THREE.Vector2(.5,.5),roughnessMap:PB.metalR,roughness:1,metalness:.82,vertexColors:true,envMapIntensity:1.30});
+ MAT.foliage=new THREE.MeshStandardMaterial({normalMap:PB.folN,normalScale:new THREE.Vector2(.6,.6),roughnessMap:PB.folR,roughness:1,metalness:0,vertexColors:true,side:THREE.DoubleSide,envMapIntensity:.28});
  MAT.glow=new THREE.MeshBasicMaterial({vertexColors:true,toneMapped:true});
- MAT.wood=new THREE.MeshStandardMaterial({map:TEX.woodC,normalMap:PB.woodN,normalScale:new THREE.Vector2(.6,.6),roughnessMap:PB.woodR,roughness:1,metalness:0,vertexColors:true,envMapIntensity:.28});
- MAT.solid=new THREE.MeshStandardMaterial({normalMap:PB.solidN,normalScale:new THREE.Vector2(.45,.45),roughnessMap:PB.solidR,roughness:1,metalness:.06,vertexColors:true,envMapIntensity:.36});
- MAT.storefront=new THREE.MeshPhysicalMaterial({map:TEX.storefront,roughnessMap:TEX.storefrontR,roughness:1,metalness:.28,clearcoat:.7,clearcoatRoughness:.06,envMapIntensity:1.5,emissive:0xffffff,emissiveMap:TEX.storefront,emissiveIntensity:.32,vertexColors:true});
+ MAT.wood=new THREE.MeshStandardMaterial({map:TEX.woodC,normalMap:PB.woodN,normalScale:new THREE.Vector2(.6,.6),roughnessMap:PB.woodR,roughness:1,metalness:0,vertexColors:true,envMapIntensity:.30});
+ MAT.solid=new THREE.MeshStandardMaterial({normalMap:PB.solidN,normalScale:new THREE.Vector2(.45,.45),roughnessMap:PB.solidR,roughness:1,metalness:.06,vertexColors:true,envMapIntensity:.42});
+ MAT.storefront=new THREE.MeshPhysicalMaterial({map:TEX.storefront,roughnessMap:TEX.storefrontR,roughness:1,metalness:.28,clearcoat:.7,clearcoatRoughness:.06,envMapIntensity:1.75,emissive:0xffffff,emissiveMap:TEX.storefront,emissiveIntensity:.32,vertexColors:true});
  MAT.signs=new THREE.MeshStandardMaterial({map:TEX.signAtlas,roughness:.5,metalness:.08,envMapIntensity:.5,emissive:0xffffff,emissiveMap:TEX.signAtlas,emissiveIntensity:.3,vertexColors:true,side:THREE.DoubleSide});
  MAT.signsV=new THREE.MeshStandardMaterial({map:TEX.signVertAtlas,roughness:.45,metalness:.1,envMapIntensity:.55,emissive:0xffffff,emissiveMap:TEX.signVertAtlas,emissiveIntensity:.45,vertexColors:true,side:THREE.DoubleSide});
  MAT.billboards=new THREE.MeshStandardMaterial({map:TEX.billboardAtlas,roughness:.55,metalness:.04,envMapIntensity:.42,emissive:0xffffff,emissiveMap:TEX.billboardAtlas,emissiveIntensity:.16,vertexColors:true});
@@ -1161,8 +1221,11 @@ export function buildLosAngelesWorld(ctx){
    const mesh=new THREE.Mesh(merged,mat);
    mesh.name='la-'+name;
    mesh.receiveShadow=true;
-   mesh.castShadow=!(name==='glow'||name==='windowGlow'||name==='windowGlass'||name==='pool'||name==='lightPool'||name==='lawn'||name==='freeway'||name==='highway'||name==='arterial'||name==='street'||name==='dirt'||name==='sidewalk'||name==='storefront'||name==='signs'||name==='signsV'||name==='billboards'||name==='murals');
-   if(name==='glow'||name==='windowGlow'||name==='lightPool'){mesh.castShadow=false;mesh.receiveShadow=false;}
+   mesh.castShadow=!(name==='glow'||name==='windowGlow'||name==='windowGlass'||name==='pool'||name==='lightPool'||name==='lawn'||name==='freeway'||name==='highway'||name==='arterial'||name==='street'||name==='dirt'||name==='sidewalk'||name==='storefront'||name==='signs'||name==='signsV'||name==='billboards'||name==='murals'||name==='glassClear'||name==='interior'||name==='interiorGlow');
+   if(name==='glow'||name==='windowGlow'||name==='lightPool'||name==='glassClear'||name==='interiorGlow'){mesh.castShadow=false;mesh.receiveShadow=false;}
+   if(name==='interior')mesh.receiveShadow=true;
+   if(name==='glassShadow'){mesh.castShadow=true;mesh.receiveShadow=false;}
+   if(name==='glassClear')mesh.renderOrder=1;
    if(name==='windowGlow')mesh.renderOrder=2;
    if(name==='lightPool')mesh.renderOrder=3;
    mesh.frustumCulled=false;
@@ -2011,6 +2074,122 @@ export function buildLosAngelesWorld(ctx){
  }
  function darkenHex(hex,f){const c=new THREE.Color(hex);return c.multiplyScalar(f).getHex();}
  function mixHex(hex,other,t){const c=new THREE.Color(hex);return c.lerp(new THREE.Color(other),t).getHex();}
+ // ---------- see-through glass towers: real floors, cores, furniture, people & luminaires behind the glazing ----------
+ // Storey grid matches the 4-bay x 4-floor curtain-wall atlas (2.5 m x 3.25 m per cell).
+ let interiorTowerCount=0;
+ const INTERIOR_TOWER_CAP=lowSpec?0:24;
+ function addTowerInterior(x,y,z,w,d,h,rot,seedKey){
+  const FH=13/4;
+  const nf=Math.max(1,Math.floor(h/FH));
+  const rng=seeded(seedKey*7919+101);
+  const inB=(bucket,geo,lx,ly,lz,hex=0xffffff)=>{geo.translate(lx,ly,lz);if(rot)geo.rotateY(rot);geo.translate(x,y,z);put(bucket,geo,hex);};
+  const ibox=(bucket,sx,sy,sz,lx,ly,lz,hex)=>inB(bucket,new THREE.BoxGeometry(sx,sy,sz),lx,ly,lz,hex);
+  const inset=.16,iw=Math.max(1,w-inset*2),id=Math.max(1,d-inset*2);
+  // structural shell: floor plates, central concrete core and perimeter columns
+  const slabC=[0x7b7871,0x838078,0x73706a][Math.floor(rng()*3)];
+  for(let k=0;k<nf;k++)ibox('interior',iw,.20,id,0,k*FH+.10,0,slabC);
+  ibox('interior',iw,.28,id,0,nf*FH+.02,0,0x686560);
+  const cw=clamp(w*.30,2.1,3.5),cd=clamp(d*.30,2.1,3.5);
+  ibox('interior',cw,h-.35,cd,0,(h-.35)/2,0,[0x8a857c,0x928d83,0x7e7a72][Math.floor(rng()*3)]);
+  const colC=0x9c968b;
+  for(const sx of [-1,1])for(const sz of [-1,1])ibox('interior',.26,h-.3,.26,sx*(w/2-.38),(h-.3)/2,sz*(d/2-.38),colC);
+  if(w>11)for(const sx of [-1,1])ibox('interior',.22,h-.3,.22,sx*(w/2-.38),(h-.3)/2,0,colC);
+  if(d>11)for(const sz of [-1,1])ibox('interior',.22,h-.3,.22,0,(h-.3)/2,sz*(d/2-.38),colC);
+  // per-storey fit-out: luminaires, desks, monitors, chairs, credenzas, plants & occupants
+  const deskTops=[0xc7a77c,0xd8d3c6,0x8d6e50,0xb9b4aa,0x6f7780,0xe0d8c8];
+  const deskCabs=[0x7a6a56,0x50555c,0x9b8a70,0x454a50];
+  const chairs=[0x2f343a,0x3b3f46,0x53392f,0x26323e,0x5c5f63];
+  const shirts=[0x2c3e5c,0x6b2f2f,0x2f4f3f,0x8a8378,0xd8d2c4,0x3a3f4a,0x7a5a34];
+  const skins=[0xd9a77e,0xa9714b,0xe6bf9c,0x7a5238,0xc78f66];
+  const plants=[0x3f6b3a,0x4c7a44,0x355c33,0x587f43];
+  const lightCols=[0xffe8c2,0xfff1d8,0xf4f6ff,0xffdfae];
+  const sides=[[0,-1],[0,1],[-1,0],[1,0]];
+  for(let k=0;k<nf;k++){
+   const base=k*FH+.20;
+   const fRnd=seeded(seedKey*131+7+k*911+3);
+   const rv=()=>fRnd();
+   const dark=rv()<.12;
+   // ceiling troffers
+   if(!dark){
+    const lc=lightCols[Math.floor(rv()*lightCols.length)];
+    const rows=Math.min(3,Math.max(2,Math.round(Math.min(w,d)/4.2)));
+    if(w>=d){
+     for(let r=0;r<rows;r++){
+      const zz=(r/(rows-1||1)-.5)*id*.52;
+      ibox('interiorGlow',Math.min(iw*.56,7),.045,.15,0,k*FH+FH-.12,zz,lc);
+     }
+    }else{
+     for(let r=0;r<rows;r++){
+      const xx=(r/(rows-1||1)-.5)*iw*.52;
+      ibox('interiorGlow',.15,.045,Math.min(id*.56,7),xx,k*FH+FH-.12,0,lc);
+     }
+    }
+    if(rv()<.7)ibox('interiorGlow',.12,.035,.12,cw/2+.25,k*FH+FH-.14,cd*.32,0xffe0a8);
+   }
+   // desks & chairs along two glazed sides per floor so every elevation has activity
+   const pickA=Math.floor(rv()*4),pickB=(pickA+1+Math.floor(rv()*3))%4;
+   for(const si of [pickA,pickB]){
+    const [nx,nz]=sides[si];
+    const span=nx===0?iw:id;
+    if(span<4.2)continue;
+    const count=span>9?2:1;
+    for(let c=0;c<count;c++){
+     if(rv()<.16)continue;
+     const along=(count===1?0:(c===0?-1:1))*span*.22+(rv()-.5)*.5;
+     const off=(nx===0?id/2:iw/2)-1.0;
+     const dx=nx===0?along:nx*off,dz=nx===0?nz*off:along;
+     const deskW=1.35+rv()*.35,deskD=.66+rv()*.12;
+     const topHex=deskTops[Math.floor(rv()*deskTops.length)],cabHex=deskCabs[Math.floor(rv()*deskCabs.length)];
+     ibox('interior',nx===0?deskW:deskD,.055,nx===0?deskD:deskW,dx,base+.74,dz,topHex);
+     ibox('interior',.40,.58,.46,dx+(nx===0?deskW*.32:0),base+.30,dz+(nx===0?0:deskW*.32),cabHex);
+     // monitor with its screen facing out through the glass (some powered on)
+     ibox('interior',nx===0?.50:.055,.31,nx===0?.055:.50,dx,base+.93,dz,0x1d2228);
+     if(rv()<.55)ibox('interiorGlow',nx===0?.44:.012,.25,nx===0?.012:.44,dx+(nx===0?0:nx*.034),base+.93,dz+(nx===0?nz*.034:0),rv()<.5?0x9cc8e8:0xffe0a8);
+     // task chair, slightly askew
+     const chOff=1.02+rv()*.28,sideJ=(rv()-.5)*.7;
+     const chx=nx===0?dx+sideJ:dx-nx*chOff,chz=nx===0?dz-nz*chOff:dz+sideJ;
+     ibox('interior',.42,.46,.42,chx,base+.24,chz,chairs[Math.floor(rv()*chairs.length)]);
+     ibox('interior',nx===0?.42:.08,.44,nx===0?.08:.42,chx-(nx===0?0:nx*.2),base+.62,chz-(nx===0?nz*.2:0),0x23272c);
+    }
+   }
+   // credenza / partition beside the core
+   if(rv()<.62){
+    const side=rv()<.5?1:-1;
+    ibox('interior',.44,1.05,1.5+rv()*1.1,side*(cw/2+.34),base+.53,(rv()-.5)*cd*.6,[0x8c857a,0xa39c8e,0x6e6a63][Math.floor(rv()*3)]);
+   }
+   // potted plant in a corner
+   if(rv()<.34){
+    const sx=rv()<.5?-1:1,sz=rv()<.5?-1:1;
+    const px=sx*(w/2-1.05),pz=sz*(d/2-1.05);
+    inB('interior',new THREE.CylinderGeometry(.17,.13,.34,8),px,base+.17,pz,0x6e6a62);
+    const fg=new THREE.SphereGeometry(.32,7,5);fg.scale(1,1.25,1);
+    inB('interior',fg,px,base+.74,pz,plants[Math.floor(rv()*plants.length)]);
+   }
+   // an occupant or two for scale and life
+   if(!dark&&rv()<.3){
+    const px=(rv()-.5)*(iw-2.2),pz=(rv()-.5)*(id-2.2);
+    if(Math.abs(px)>cw/2+.4||Math.abs(pz)>cd/2+.4){
+     const shirt=shirts[Math.floor(rv()*shirts.length)],skin=skins[Math.floor(rv()*skins.length)];
+     ibox('interior',.30,.72,.22,px,base+.36,pz,0x2a2f36);
+     ibox('interior',.40,.56,.24,px,base+1.00,pz,shirt);
+     inB('interior',new THREE.SphereGeometry(.105,7,5),px,base+1.42,pz,skin);
+    }
+   }
+  }
+  // double-height lobby: reception desk, canopy feature & planters on the ground floor
+  if(w>=9&&d>=9){
+   const rz=-(d/2-2.1);
+   ibox('interior',3.2,1.08,.72,0,.74,rz,0x8a6a4c);
+   ibox('interiorGlow',3.0,.06,.05,0,1.31,rz+.40,0xffe6b4);
+   ibox('interior',cw+.6,.42,cd+.6,0,2.0,0,0x8a8478);
+   ibox('interiorGlow',Math.min(cw*.7,3.4),.07,.08,0,2.30,cd/2+.32,0xffe8c0);
+   for(const sx of [-1,1]){
+    inB('interior',new THREE.CylinderGeometry(.30,.24,.62,10),sx*2.9,.51,rz+.1,0x54504a);
+    const fg=new THREE.SphereGeometry(.52,8,6);fg.scale(1,1.35,1);
+    inB('interior',fg,sx*2.9,1.42,rz+.1,0x466f40);
+   }
+  }
+ }
  function addBuilding(x,y,z,w,d,h,family,tint,rot=0,collider=true,opts={}){
   // place geometry authored around the building origin into its local/world frame
   const inBuilding=(bucket,geo,lx,ly,lz,hex=0xffffff)=>{geo.translate(lx,ly,lz);if(rot)geo.rotateY(rot);geo.translate(x,y,z);put(bucket,geo,hex);};
@@ -2021,7 +2200,14 @@ export function buildLosAngelesWorld(ctx){
   g.translate(0,h/2,0);
   if(rot)g.rotateY(rot);
   g.translate(x,y,z);
-  put(family,g,tint);
+  // glass high-rises become see-through with a real fit-out behind the curtain wall (budgeted on phones)
+  const clearGlass=family==='glass'&&!lowSpec&&h>=18&&w>=6&&d>=6&&interiorTowerCount<INTERIOR_TOWER_CAP;
+  if(clearGlass){
+   put('glassShadow',g.clone(),0xffffff);
+   put('glassClear',g,tint);
+   addTowerInterior(x,y,z,w,d,h,rot,Math.floor(hash2(x*3.7+1.1,z*4.3-2.7)*99991));
+   interiorTowerCount++;
+  }else put(family,g,tint);
   // ---------- silhouette: pitched roofs for houses, stepped crowns for offices & towers ----------
   const resiHouse=opts.gable!==undefined?!!opts.gable:(family==='resid'&&opts.units!==false&&h<=10.8&&!opts.crown&&w>=4.0&&d>=4.0);
   const hasTier=!resiHouse&&opts.units!==false&&h>=22&&(family==='glass'||family==='office')&&!opts.crown&&w>=6.2&&d>=6.2;
@@ -2215,16 +2401,23 @@ export function buildLosAngelesWorld(ctx){
      for(let f=bandEvery;f<floors&&bands<maxBands;f+=bandEvery){
       const by=f*floorH;
       if(by>h-1.1)break;
-      loc('solid',new THREE.BoxGeometry(w+.22,.15,d+.22).translate(0,by,0),family==='glass'?lite:midC);
+      loc('solid',new THREE.BoxGeometry(w+.22,.15,d+.22).translate(0,by,0),(family==='glass'&&!clearGlass)?lite:midC);
       bands++;
      }
      // corner pilasters frame the silhouette; glass towers use vertical mullion fins
      if(family==='glass'){
-      const fin=lowSpec?.26:.2;
-      for(const sx of [-1,1])for(const sz of [-1,1])loc('metal',new THREE.BoxGeometry(fin,h-.3,fin).translate(sx*(w/2),h/2+.1,sz*(d/2)),lite);
-      if(!lowSpec&&h>16){
-       for(const sx of [-1,1])for(const q of [-.26,.26])loc('metal',new THREE.BoxGeometry(.14,h-.5,.28).translate(sx*(w/2+.03),h/2+.1,q*d),lite);
-       for(const sz of [-1,1])for(const q of [-.26,.26])loc('metal',new THREE.BoxGeometry(.28,h-.5,.14).translate(q*w,h/2+.1,sz*(d/2+.03)),lite);
+      if(clearGlass){
+       // slim dark anodised corner mullions: the see-through glazing atlas already carries the bay grid,
+       // so no heavy fins block the view into the occupied floors
+       const fin=.16;
+       for(const sx of [-1,1])for(const sz of [-1,1])loc('solid',new THREE.BoxGeometry(fin,h-.3,fin).translate(sx*(w/2),h/2+.1,sz*(d/2)),0x2b3942);
+      }else{
+       const fin=lowSpec?.26:.2;
+       for(const sx of [-1,1])for(const sz of [-1,1])loc('metal',new THREE.BoxGeometry(fin,h-.3,fin).translate(sx*(w/2),h/2+.1,sz*(d/2)),lite);
+       if(!lowSpec&&h>16){
+        for(const sx of [-1,1])for(const q of [-.26,.26])loc('metal',new THREE.BoxGeometry(.14,h-.5,.28).translate(sx*(w/2+.03),h/2+.1,q*d),lite);
+        for(const sz of [-1,1])for(const q of [-.26,.26])loc('metal',new THREE.BoxGeometry(.28,h-.5,.14).translate(q*w,h/2+.1,sz*(d/2+.03)),lite);
+       }
       }
      }else if(family==='office'){
       const pw=lowSpec?.34:.4;
@@ -5209,6 +5402,9 @@ export function buildLosAngelesWorld(ctx){
  function setNight(f){
   const n=clamp(typeof f==='number'?f:0,0,1);
   MAT.glass.emissiveIntensity=2.05*n;
+  MAT.glassClear.emissiveIntensity=3.0*n;
+  MAT.glassClear.envMapIntensity=3.15-n*1.35;
+  MAT.interiorGlow.color.setScalar(.86+n*.26);
   MAT.office.emissiveIntensity=1.90*n;
   MAT.resid.emissiveIntensity=1.80*n;
   MAT.indus.emissiveIntensity=1.50*n;
@@ -5253,6 +5449,6 @@ export function buildLosAngelesWorld(ctx){
  return {
   root,colliders,start,groundHeight,roadQuery,surfaceInfo,surfaceGrip,riverInfo,beachAmount,
   zoneAt,audioZones,outOfBounds,isBlocked,minimap,atmosphere,update,setNight,
-  stats:{buildings:buildingCount,roads:ROADS.length,autoRoads:AUTO_DEFS.length,traffic:traffic.cars.length,pedestrians:peds.list.length}
+  stats:{buildings:buildingCount,roads:ROADS.length,autoRoads:AUTO_DEFS.length,traffic:traffic.cars.length,pedestrians:peds.list.length,glassTowers:interiorTowerCount}
  };
 }
