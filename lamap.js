@@ -1066,7 +1066,7 @@ export function buildLosAngelesWorld(ctx){
  // hero-house glazing: real reflective panes, warm night-lit window planes & pool water
  MAT.windowGlass=new THREE.MeshPhysicalMaterial({vertexColors:true,roughness:.06,metalness:.32,clearcoat:1,clearcoatRoughness:.03,envMapIntensity:2.05});
  MAT.windowGlow=new THREE.MeshBasicMaterial({vertexColors:true,transparent:true,opacity:0,depthWrite:false,visible:false});
- MAT.pool=new THREE.MeshPhysicalMaterial({vertexColors:true,roughness:.1,metalness:.05,clearcoat:1,clearcoatRoughness:.05,transparent:true,opacity:.9,envMapIntensity:1.05,emissive:0x1d84a6,emissiveIntensity:0});
+ MAT.pool=new THREE.MeshPhysicalMaterial({vertexColors:true,roughness:.1,metalness:.05,clearcoat:1,clearcoatRoughness:.05,transparent:true,opacity:.9,envMapIntensity:1.05,emissive:0x1b7fa0,emissiveIntensity:0});
  // warm pools of light cast on the tarmac beneath street lamps at night
  TEX.lampPool=canvasTex(96,96,(g,w,h)=>{
   const gr=g.createRadialGradient(w/2,h/2,1,w/2,h/2,w/2);
@@ -2268,14 +2268,15 @@ export function buildLosAngelesWorld(ctx){
   if(collider){addBoxCollider(x,z,w/2,d/2,rot);reserve(x,z,w/2,d/2,rot);}
   return h;
  }
+ const signLits=[];
  function addSignPlane(x,y,z,w,h,tex,ry=0,rx=0,opts={}){
   const mat=new THREE.MeshStandardMaterial({map:tex,transparent:!!opts.transparent,alphaTest:opts.alphaTest||0,roughness:.62,metalness:.08,side:opts.double?THREE.DoubleSide:THREE.FrontSide});
-  if(opts.glow)mat.emissive=new THREE.Color(0xffffff),mat.emissiveMap=tex,mat.emissiveIntensity=opts.glow;
+  if(opts.glow){mat.emissive=new THREE.Color(0xffffff);mat.emissiveMap=tex;mat.emissiveIntensity=opts.glow;signLits.push(mat);}
   const m=new THREE.Mesh(new THREE.PlaneGeometry(w,h),mat);
   m.position.set(x,y,z);m.rotation.order='YXZ';m.rotation.y=ry;m.rotation.x=rx;
   m.castShadow=false;m.receiveShadow=false;staticRoot.add(m);return m;
  }
- function signBoardSmall(x,y,z,text,color=0x2f6f8f,w=6,h=1.4,ry=0){
+ function signBoardSmall(x,y,z,text,color=0x2f6f8f,w=6,h=1.4,ry=0,opts={}){
   const col='#'+new THREE.Color(color).getHexString();
   const tex=canvasTex(512,128,(g,cw,ch)=>{
    g.fillStyle='#132a33';g.fillRect(0,0,cw,ch);
@@ -2287,7 +2288,7 @@ export function buildLosAngelesWorld(ctx){
    if(tw>maxW){fs=Math.max(24,Math.floor(62*maxW/tw));setF();}
    g.fillText(text,cw/2,ch/2+4);
   });
-  return addSignPlane(x,y,z,w,h,tex,ry,0,{double:true});
+  return addSignPlane(x,y,z,w,h,tex,ry,0,{double:true,glow:opts.glow!==undefined?opts.glow:1.0});
  }
  const GS=(x,z)=>groundHeight(x,z);
 
@@ -3505,6 +3506,12 @@ export function buildLosAngelesWorld(ctx){
    put(bucket,g,hex);return g;
   };
   const wp=(lx,lz)=>{const c=Math.cos(rot),s=Math.sin(rot);return [x+lx*c+lz*s,z-lx*s+lz*c];};
+  const collide=(lx,lz,hw,hd,ry=0)=>{const p=wp(lx,lz);addBoxCollider(p[0],p[1],hw,hd,rot+ry);};
+  // per-pane night lighting: most rooms are lit, a few stay dark, with warm-to-amber variation
+  const glowTint=(lx,ly,lz)=>{
+   const r=hash2(lx*4.7+ly*2.3+17.1,lz*3.9+ly*1.7-9.4);
+   return r<.16?0:r<.46?0xffd28a:r<.78?0xffe2b0:0xf3bd72;
+  };
   const winZ=(lx,ly,lz,ww,wh,dir=1,glow=true,frame=0x3a342d,glass=0x1e313c,trim=0xf1eadb)=>{
    const o=dir*.035;
    lb('windowGlass',ww,wh,.07,lx,ly,lz+o,glass);
@@ -3514,7 +3521,8 @@ export function buildLosAngelesWorld(ctx){
    lb('solid',.13,wh+.26,.15,lx+ww/2+.065,ly,lz+o+dir*.03,trim);
    lb('solid',.055,wh,.06,lx,ly,lz+o+dir*.04,frame);
    if(wh>1.55)lb('solid',ww,.055,.06,lx,ly+wh*.1,lz+o+dir*.04,frame);
-   if(glow)lb('windowGlow',ww-.12,wh-.12,.025,lx,ly,lz+dir*.076,0xffd489);
+   const gt=glow?glowTint(lx,ly,lz):0;
+   if(gt)lb('windowGlow',ww-.12,wh-.12,.025,lx,ly,lz+dir*.076,gt);
   };
   const winX=(lx,ly,lz,ww,wh,dir=1,glow=true,frame=0x3a342d,glass=0x1e313c,trim=0xf1eadb)=>{
    const o=dir*.035;
@@ -3525,7 +3533,26 @@ export function buildLosAngelesWorld(ctx){
    lb('solid',.15,wh+.26,.13,lx+o+dir*.03,ly,lz+ww/2+.065,trim);
    lb('solid',.06,wh,.055,lx+o+dir*.04,ly,lz,frame);
    if(wh>1.55)lb('solid',.06,.055,ww,lx+o+dir*.04,ly+wh*.1,lz,frame);
-   if(glow)lb('windowGlow',.025,wh-.12,ww-.12,lx+dir*.076,ly,lz,0xffd489);
+   const gt=glow?glowTint(lx*1.3+7.1,ly,lz):0;
+   if(gt)lb('windowGlow',.025,wh-.12,ww-.12,lx+dir*.076,ly,lz,gt);
+  };
+  // stone-and-glass wall lantern for doors, garages and porches
+  const sconce=(lx,ly,lz,dir=1,hex=0xffdfa6)=>{
+   lb('metal',.09,.32,.09,lx,ly,lz,0x2c3235);
+   lb('metal',.14,.07,.3,lx,ly+.22,lz+dir*.14,0x2c3235);
+   lb('glow',.14,.25,.14,lx,ly,lz+dir*.13,hex);
+   lb('metal',.2,.055,.2,lx,ly+.17,lz+dir*.13,0x2c3235);
+  };
+  // low garden bollard with a glowing cap (lights up at night)
+  const bollard=(lx,lz,gy=.02,h=.56)=>{
+   lb('metal',.12,h,.12,lx,gy+h/2,lz,0x2b3033);
+   lb('metal',.19,.05,.19,lx,gy+h+.025,lz,0x23282b);
+   lb('glow',.145,.11,.145,lx,gy+h-.07,lz,0xffd896);
+  };
+  // additive warm light pool on the ground/pavement below a lamp (night only)
+  const groundPool=(lx,lz,w,d,yy=.085,hex=0xffe0a6)=>{
+   const pg=new THREE.PlaneGeometry(w,d);pg.rotateX(-Math.PI/2);pg.translate(lx,yy,lz);
+   if(rot)pg.rotateY(rot);pg.translate(x,y,z);put('lightPool',pg,hex);
   };
   const pool=(lx,lz,w,d,waterHex=0x1f7fa0)=>{
    lb('concrete',w+2.5,.22,d+2.5,lx,.07,lz,0xdcd3c0);
@@ -3535,13 +3562,12 @@ export function buildLosAngelesWorld(ctx){
    lb('concrete',w+cw*2,.11,cw,lx,.225,lz-d/2-cw/2,0xece5d6);
    lb('concrete',cw,.11,d,lx+w/2+cw/2,.225,lz,0xece5d6);
    lb('concrete',cw,.11,d,lx-w/2-cw/2,.225,lz,0xece5d6);
-   lb('windowGlow',w-.3,.02,d-.3,lx,.265,lz,0x46c8ff);
    lb('glow',.15,.12,.15,lx-w/2-.01,.3,lz+d/2-.35,0x9becff);
    lb('glow',.15,.12,.15,lx+w/2+.01,.3,lz-d/2+.35,0x9becff);
    const p=wp(lx,lz);
    addBoxCollider(p[0],p[1],w/2+.15,d/2+.15,rot);
   };
-  return {loc,lb,lc,wp,winZ,winX,pool};
+  return {loc,lb,lc,wp,winZ,winX,pool,collide,sconce,bollard,groundPool};
  }
 
  // ---------- Michael — "Villa Solana", a Mediterranean hills-style Beverly Hills estate ----------
@@ -3550,7 +3576,7 @@ export function buildLosAngelesWorld(ctx){
   reserve(ox,oz,10.8,14.8,0);
   const oy=siteBase(ox,oz,10.8,14.8,0)+.35;
   const rot=Math.PI;
-  const {lb,loc,lc,wp,winZ,winX,pool}=heroKit(ox,oy,oz,rot);
+  const {lb,loc,lc,wp,winZ,winX,pool,collide,sconce,bollard,groundPool}=heroKit(ox,oy,oz,rot);
   const hx=0,hz=4.0,W=15.0,D=8.6,WH=6.55,fz=hz+D/2;
   const stucco=0xf0e5d0,trim=0xe8d8bd,terracotta=0xb35d42,walnut=0x6f4f36;
   // lot foundation & base walls
@@ -3573,6 +3599,7 @@ export function buildLosAngelesWorld(ctx){
    lb('solid',.62,.3,.62,cx,.45,cz,0xe8dcc6);
    lc('solid',.2,.235,3.0,12,cx,1.98,cz,0xf4ebda);
    lb('solid',.58,.22,.58,cx,3.52,cz,0xe8dcc6);
+   collide(cx,cz,.34,.34);
   }
   lb('solid',5.75,.26,2.6,px,3.74,fz+1.2,0xe4d5ba);
   lb('solid',5.95,.12,2.75,px,3.92,fz+1.22,trim);
@@ -3605,6 +3632,13 @@ export function buildLosAngelesWorld(ctx){
   lb('windowGlass',1.5,.32,.05,hx+3.95,2.46,fz+.14,0x243742);
   lb('windowGlow',1.38,.24,.02,hx+3.95,2.46,fz+.18,0xffd489);
   lb('solid',4.34,.16,.2,hx+3.95,2.78,fz+.07,trim);
+  // warm wall lanterns flanking the entrance & garage, plus walkway bollards
+  sconce(px-1.42,2.72,fz,1);sconce(px+1.42,2.72,fz,1);
+  sconce(hx+1.3,2.28,fz,1);sconce(hx+6.6,2.28,fz,1);
+  for(const [lx2,lz2] of [[px-1.25,11.2],[px+1.25,11.2],[px-1.25,13.4],[px+1.25,13.4]]){
+   bollard(lx2,lz2,.02,.52);groundPool(lx2,lz2,2.8,2.8,.085,0xffdc9a);
+  }
+  groundPool(px,fz+1.05,4.4,3.0,.33,0xffdd9a);
   // side elevations
   for(const side of [-1,1]){
    const wx=side*W/2;
@@ -3620,25 +3654,42 @@ export function buildLosAngelesWorld(ctx){
   // driveway, entry walk, garden walls, gate piers
   lb('concrete',4.6,.17,7.7,hx+3.95,.085,fz+3.85,0xd6cfc1);
   lb('concrete',1.7,.12,5.1,px,.06,fz+3.6,0xdcd4c5);
-  lb('solid',11.6,1.12,.34,-4.7,.56,15.28,0xece0cb);
-  lb('solid',11.8,.1,.48,-4.7,1.17,15.28,terracotta);
-  lb('solid',3.7,1.12,.34,8.55,.56,15.28,0xece0cb);
-  lb('solid',3.9,.1,.48,8.55,1.17,15.28,terracotta);
+  // garden walls split for a pedestrian gate (walk to the door) and a wide car gate
+  for(const seg of [[-10.5,-2.85],[-0.65,1.1],[6.7,10.4]]){
+   const cx=(seg[0]+seg[1])/2,ww=seg[1]-seg[0];
+   lb('solid',ww,1.12,.34,cx,.56,15.28,0xece0cb);
+   lb('solid',ww+.16,.1,.48,cx,1.17,15.28,terracotta);
+   collide(cx,15.28,ww/2,.22);
+  }
+  // pedestrian gate piers at the entry walk
+  for(const gx of [-2.85,-0.65]){
+   lb('solid',.42,1.42,.42,gx,.71,15.28,0xe6d8c0);
+   lb('solid',.56,.12,.56,gx,1.46,15.28,terracotta);
+   lb('glow',.16,.2,.16,gx,1.62,15.28,0xffe2a8);
+   collide(gx,15.28,.24,.24);
+   groundPool(gx,14.2,2.2,2.6,.085,0xffdc9a);
+  }
+  // vehicle gate piers & open wrought-iron leaves parked along both sides of the drive
   for(const gx of [1.32,6.58]){
    lb('solid',.58,1.85,.58,gx,.925,15.3,0xe6d8c0);
    lb('solid',.72,.14,.72,gx,1.9,15.3,terracotta);
    lb('glow',.16,.2,.16,gx,2.08,15.3,0xffe2a8);
+   collide(gx,15.3,.32,.32);
   }
-  for(const gx of [1.55,1.85,2.15,2.45,2.75,3.05,3.35,3.65,3.95,4.25,4.55,4.85,5.15,5.45,5.75,6.05,6.35])lb('metal',.04,1.28,.04,gx,.74,15.3,0x252b2f);
-  lb('metal',5.15,.06,.06,3.95,1.4,15.3,0x252b2f);
+  for(const side of [1.43,6.47]){
+   for(let k=0;k<8;k++)lb('metal',.045,1.26,.045,side,.74,14.95-k*.28,0x252b2f);
+   lb('metal',.07,.07,2.15,side,1.4,13.9,0x252b2f);
+   lb('metal',.07,.07,2.15,side,.32,13.9,0x252b2f);
+   collide(side,13.9,.12,1.1);
+  }
   // front & rear lawns
-  lb('lawn',4.5,.07,5.8,-7.1,.035,12.0,0x5e8c47);
-  lb('lawn',3.0,.07,5.8,7.9,.035,12.0,0x5e8c47);
-  lb('lawn',3.4,.07,9.6,-7.95,.035,-9.0,0x5e8c47);
-  lb('lawn',2.3,.07,9.6,8.55,.035,-9.0,0x5e8c47);
-  // hedges framing the lot & the pool terrace
-  lb('foliage',.7,.95,10.5,-10.1,.48,-4.3,0x476539);
-  lb('foliage',.7,.95,10.5,10.1,.48,-4.3,0x476539);
+  lb('lawn',4.5,.07,5.8,-7.1,.035,12.0,0xd4e6c2);
+  lb('lawn',3.0,.07,5.8,7.9,.035,12.0,0xd4e6c2);
+  lb('lawn',3.4,.07,9.6,-7.95,.035,-9.0,0xd4e6c2);
+  lb('lawn',2.3,.07,9.6,8.55,.035,-9.0,0xd4e6c2);
+  // clipped perimeter hedges enclosing the garden (sides & back)
+  for(const sx of [-10.45,10.45]){lb('foliage',.55,.92,27.2,sx,.46,-.4,0x456c36);collide(sx,-.4,.3,13.6);}
+  lb('foliage',20.4,.92,.55,0,.46,-14.45,0x456c36);collide(0,-14.45,10.2,.3);
   // pool & pergola terrace in the back garden
   pool(-2.3,-9.15,3.8,7.2,0x1f7fa0);
   lb('concrete',5.7,.2,7.4,3.9,.08,-7.2,0xdad1bf);
@@ -3671,7 +3722,7 @@ export function buildLosAngelesWorld(ctx){
   reserve(ox,oz,10.8,14.8,0);
   const oy=siteBase(ox,oz,10.8,14.8,0)+.35;
   const rot=Math.PI;
-  const {lb,loc,lc,wp,winZ,winX,pool}=heroKit(ox,oy,oz,rot);
+  const {lb,loc,lc,wp,winZ,winX,pool,collide,sconce,bollard,groundPool}=heroKit(ox,oy,oz,rot);
   const hx=-.7,hz=1.0,W=11.8,D=8.2,WH=5.95,fz=hz+D/2;
   const wall=0xe8d8bd,trim=0xf3ead9,woodDark=0x4a3526,brick=0x9a5b46,roofCol=0x544b45,doorCol=0x3f5a50;
   lb('concrete',W+1.3,.8,D+1.3,hx,-.28,hz,0xc9beaa);
@@ -3691,6 +3742,7 @@ export function buildLosAngelesWorld(ctx){
    lb('solid',.84,.14,.84,cx,.26,cz,0x7d4638);
    lb('solid',.46,1.95,.46,cx,2.1,cz,trim);
    lb('solid',.62,.16,.62,cx,3.1,cz,trim);
+   collide(cx,cz,.38,.38);
   }
   // porch beam + low pitched porch roof (matching main shingles)
   lb('solid',pw+.6,.26,.3,pcx,3.28,fz+1.95,trim);
@@ -3729,6 +3781,15 @@ export function buildLosAngelesWorld(ctx){
   lb('windowGlass',1.35,.3,.05,gx,2.48,fz+.14,0x243742);
   lb('windowGlow',1.23,.22,.02,gx,2.48,fz+.18,0xffd489);
   lb('solid',gdoorW+.6,.16,.2,gx,2.84,fz+.07,trim);
+  // warm craftsman lanterns: flanking the door, a porch pendant & walkway bollards
+  sconce(dx-1.05,2.55,fz,1);sconce(dx+1.05,2.55,fz,1);
+  lb('metal',.06,.5,.06,pcx,3.02,fz+1.32,0x2c3235);
+  lb('metal',.34,.08,.34,pcx,2.78,fz+1.32,0x2c3235);
+  lb('glow',.2,.26,.2,pcx,2.66,fz+1.32,0xffd995);
+  for(const [lx2,lz2] of [[dx-1.0,9.7],[dx+1.0,9.7],[dx-1.0,12.1],[dx+1.0,12.1],[dx-1.0,14.2],[dx+1.0,14.2]]){
+   bollard(lx2,lz2,.02,.52);groundPool(lx2,lz2,2.6,2.6,.085,0xffdc9a);
+  }
+  groundPool(pcx,fz+1.15,4.2,2.7,.33,0xffdd9a);
   // side & rear elevations
   for(const side of [-1,1]){
    const wx=hx+side*W/2;
@@ -3742,15 +3803,17 @@ export function buildLosAngelesWorld(ctx){
   lb('concrete',3.9,.17,10.9,gx,.085,fz+5.4,0xd4cdc0);
   lb('concrete',1.55,.13,8.3,dx,.065,fz+6.2,0xd8d0c1);
   // front & rear lawns
-  lb('lawn',6.0,.07,6.2,-7.2,.035,11.7,0x5e8c47);
-  lb('lawn',2.4,.07,6.2,-1.0,.035,11.7,0x5e8c47);
-  lb('lawn',5.4,.07,6.2,7.4,.035,11.7,0x5e8c47);
-  lb('lawn',4.0,.07,9.4,-8.0,.035,-9.1,0x5e8c47);
-  lb('lawn',5.0,.07,9.4,7.4,.035,-9.1,0x5e8c47);
-  lb('lawn',5.2,.07,1.5,-2.6,.035,-3.75,0x5e8c47);
-  // low hedges along the façade
+  lb('lawn',6.0,.07,6.2,-7.2,.035,11.7,0xd4e6c2);
+  lb('lawn',2.4,.07,6.2,-1.0,.035,11.7,0xd4e6c2);
+  lb('lawn',5.4,.07,6.2,7.4,.035,11.7,0xd4e6c2);
+  lb('lawn',4.0,.07,9.4,-8.0,.035,-9.1,0xd4e6c2);
+  lb('lawn',5.0,.07,9.4,7.4,.035,-9.1,0xd4e6c2);
+  lb('lawn',5.2,.07,1.5,-2.6,.035,-3.75,0xd4e6c2);
+  // low hedges along the façade + clipped perimeter hedges (sides & back)
   lb('foliage',2.6,.7,.7,-4.4,.36,fz+2.9,0x48673a);
   lb('foliage',1.3,.65,.7,.18,.34,fz+.75,0x48673a);
+  for(const sx of [-10.45,10.45]){lb('foliage',.55,.92,27.2,sx,.46,-.4,0x456c36);collide(sx,-.4,.3,13.6);}
+  lb('foliage',20.4,.92,.55,0,.46,-14.45,0x456c36);collide(0,-14.45,10.2,.3);
   // picket fence along the front boundary (whitewashed wood), open at drive & walk
   for(let x=-10.35;x<=10.35;x+=.48){
    if((x>gx-2.15&&x<gx+2.15)||(x>dx-1.0&&x<dx+1.0))continue;
@@ -3761,16 +3824,18 @@ export function buildLosAngelesWorld(ctx){
    const a=seg[0],b=seg[1];if(b-a<.3)continue;
    lb('wood',b-a,.09,.09,(a+b)/2,.48,15.24,0xe6ded0);
    lb('wood',b-a,.09,.09,(a+b)/2,.86,15.24,0xe6ded0);
+   collide((a+b)/2,15.24,(b-a)/2,.14);
   }
   // mailbox & address plaque
   lb('wood',.16,1.55,.16,dx-1.35,.78,14.95,0x5d4734);
   lb('metal',.55,.34,.42,dx-1.35,1.78,14.95,0x40606f);
   lb('glow',.08,.1,.3,dx-1.35,1.7,14.72,0xff5a4a);
+  collide(dx-1.35,14.95,.28,.24);
   // backyard pool & deck
   pool(hx-1.9,-9.35,3.4,6.6,0x1f7fa0);
   lb('concrete',2.8,.17,5.4,hx+3.5,.075,-8.4,0xdad1bf);
   // basketball hoop beside the driveway
-  lb('metal',.16,3.1,.16,6.2,1.55,-1.8,0x3c4448);
+  lb('metal',.16,3.1,.16,6.2,1.55,-1.8,0x3c4448);collide(6.2,-1.8,.14,.14);
   lb('solid',1.3,.9,.1,6.2,3.15,-1.72,0xe8e4d8);
   lb('glow',.7,.06,.06,6.2,3.05,-1.65,0xff7a3a);
   lc('metal',.24,.24,.04,10,6.2,3.05,-1.55,0xd9572f);
@@ -3797,7 +3862,7 @@ export function buildLosAngelesWorld(ctx){
   reserve(ox,oz,14.2,13.2,0);
   const oy=siteBase(ox,oz,14.2,13.2,0)+.35;
   const rot=Math.PI;
-  const {lb,loc,lc,wp,winZ,winX}=heroKit(ox,oy,oz,rot);
+  const {lb,loc,lc,wp,winZ,winX,collide,sconce,bollard,groundPool}=heroKit(ox,oy,oz,rot);
   const hx=-2,hz=0,W=11.0,D=8.0,WH=2.95,fz=hz+D/2;
   const wall=0xb8a37f,trim=0x9c8664,roofCol=0x6e5a48,rust=0x8a563f,siding=0xa8936f;
   // sandy gravel yard & foundation
@@ -3816,6 +3881,7 @@ export function buildLosAngelesWorld(ctx){
   for(const sx of [-2.5,2.5]){
    lb('wood',.2,2.45,.2,pcx+sx,1.45,fz+2.1,0x63503b);
    lb('wood',.34,.12,.34,pcx+sx,2.7,fz+2.1,0x4d3e2e);
+   collide(pcx+sx,fz+2.1,.16,.16);
   }
   {
    const pg=new THREE.BoxGeometry(pw+.7,.12,2.9);
@@ -3873,6 +3939,7 @@ export function buildLosAngelesWorld(ctx){
   for(const [dx2,dz2,hex] of [[5.4,10.4,0x8a4a36],[6.2,10.8,0x3f5f73],[6.0,10.0,0xb28a3e]]){
    lc('metal',.3,.3,.92,12,dx2,.5,dz2,hex);
    lc('metal',.32,.32,.05,12,dx2,.97,dz2,0x4d4a44);
+   collide(dx2,dz2,.34,.34);
   }
   for(let k=0;k<3;k++){
    const tg=new THREE.TorusGeometry(.42,.16,6,12);tg.rotateX(Math.PI/2);tg.translate(10.6,.16+k*.3,9.9);
@@ -3886,20 +3953,31 @@ export function buildLosAngelesWorld(ctx){
   for(const [lx2,lz2,sz] of [[-11.2,8.4,1.0],[11.6,-9.0,.9],[-11.4,-8.6,.85]]){
    const p=wp(lx2,lz2);tree(p[0],p[1],sz,1,oy);
   }
-  // rusty chain-link / scrap fence around the lot (open at the driveway)
+  for(const [lx2,lz2,r] of [[-12.2,11.4,.5],[12.6,11.9,.55],[-12.6,-11.6,.6],[12.3,-11.3,.45],[-7.9,7.6,.36],[3.9,12.0,.4],[-12.0,2.6,.38]]){
+   lb('foliage',r*2.2,r*.95,r*2.0,lx2,lz2>0?r*.4:r*.38,lz2,0x7e7c4b);
+   lb('foliage',r*1.4,r*.7,r*1.3,lx2+r*.8,r*.3,lz2-r*.5,0x8a8752);
+  }
+  // rusty chain-link / scrap fence around the lot (wide front opening for the yard & carport)
   for(let x=-13.6;x<=13.6;x+=2.2){
-   if(x>-3.4&&x<5.4)continue; // front gate opening near the carport & walk
+   if(x>-3.4&&x<11.4)continue; // front gate opening near the walk & carport
    lb('metal',.08,1.45,.08,x,.72,12.9,0x6d6558);
   }
   for(let z=-12.9;z<=12.9;z+=2.2)for(const sx of [-13.6,13.6])lb('metal',.08,1.45,.08,sx,.72,z,0x6d6558);
   for(const y2 of [.45,.95,1.4]){
    lb('metal',10.2,.05,.05,-8.5,y2,12.9,0x7d7466);
-   lb('metal',8.2,.05,.05,9.5,y2,12.9,0x7d7466);
+   lb('metal',2.2,.05,.05,12.5,y2,12.9,0x7d7466);
    for(const sx of [-13.6,13.6])lb('metal',.05,.05,25.8,sx,y2,0,0x7d7466);
    lb('metal',27.2,.05,.05,0,y2,-12.9,0x7d7466);
   }
-  // garage-door brake light + porch lantern glow
+  collide(-8.5,12.9,5.1,.12);collide(12.5,12.9,1.1,.12);
+  collide(-13.6,0,.12,12.95);collide(13.6,0,.12,12.95);collide(0,-12.9,13.6,.12);
+  // gate posts at the yard entrance
+  for(const gx of [-3.4,11.4]){lb('wood',.26,1.75,.26,gx,.88,12.9,0x5d4b38);lb('metal',.36,.08,.36,gx,1.79,12.9,0x5a5146);collide(gx,12.9,.18,.18);}
+  // porch lantern, bare bulb & wall sconce beside the door, with a dusty pool of warm light
+  sconce(dx-1.05,2.35,fz,1,0xffcf88);
   lb('glow',.18,.26,.18,dx+1.15,2.15,fz+2.1,0xffd48a);
+  lb('metal',.05,.28,.05,dx+1.15,2.4,fz+2.1,0x3a3a36);
+  groundPool(pcx,fz+1.55,5.4,4.2,.09,0xffcf8a);
   // satellite dish
   {
    const dg=new THREE.SphereGeometry(.62,10,6,0,Math.PI*2,0,Math.PI/2);
@@ -4777,9 +4855,10 @@ export function buildLosAngelesWorld(ctx){
   MAT.billboards.emissiveIntensity=.16+n*1.05;
   MAT.glow.color.setScalar(.86+.14*n);
   MAT.windowGlow.visible=n>0.015;
-  MAT.windowGlow.opacity=clamp(n*1.08,0,1);
-  MAT.windowGlow.color.setScalar(.72+n*1.05);
-  MAT.pool.emissiveIntensity=.1+n*.62;
+  MAT.windowGlow.opacity=clamp(n*.97,0,1);
+  MAT.windowGlow.color.setScalar(.52+n*.52);
+  for(let i=0;i<signLits.length;i++)signLits[i].emissiveIntensity=.18+n*1.15;
+  MAT.pool.emissiveIntensity=.05+n*.36;
   MAT.lightPool.visible=n>0.02;
   MAT.lightPool.opacity=clamp(n*.7,0,1);
   MAT.lightPool.color.setScalar(.55+n*.6);

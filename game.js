@@ -4404,7 +4404,7 @@ function lerpColHex(uniform,dayHex,nightHex,n){
  _cA.setHex(dayHex);_cB.setHex(nightHex);uniform.value.copy(_cA.lerp(_cB,n));
 }
 function applyEnvDim(n,force){
- const k=1-n*.82;
+ const k=1-n*.74;
  if(!force&&Math.abs(k-envDimApplied)<.002)return;
  envDimApplied=k;
  scene.traverse(o=>{
@@ -4433,17 +4433,17 @@ function applyLighting(force=false){
  scene.fog.density=a.fogDensity*(1+n*.28);
  // key light, hemisphere, fill & ambient
  const daySun=3.15,dayHemi=hdriActive?.46:.82,dayAmb=hdriActive?.02:.07,dayFill=hdriActive?.12:.28;
- sunLight.intensity=daySun*(1-n)+n*.34;
+ sunLight.intensity=daySun*(1-n)+n*.38;
  _cA.setHex(0xfff0d6);_cB.setHex(0x9bb2e2);sunLight.color.copy(_cA.lerp(_cB,n));
- hemi.intensity=dayHemi*(1-n)+n*.34;
+ hemi.intensity=dayHemi*(1-n)+n*.42;
  _cA.setHex(0xa3c8ef);_cB.setHex(0x4a6194);hemi.color.copy(_cA.lerp(_cB,n));
  _cA.setHex(0x77705a);_cB.setHex(0x242b42);hemi.groundColor.copy(_cA.lerp(_cB,n));
- ambient.intensity=dayAmb*(1-n)+n*.075;
- fillLight.intensity=dayFill*(1-n)+n*.12;
+ ambient.intensity=dayAmb*(1-n)+n*.11;
+ fillLight.intensity=dayFill*(1-n)+n*.18;
  _cA.setHex(0xa8ccf2);_cB.setHex(0x4b62a0);fillLight.color.copy(_cA.lerp(_cB,n));
- const exposure=a.exposure*(1+n*.16);
+ const exposure=a.exposure*(1+n*.24);
  renderer.toneMappingExposure=exposure;
- postFX.setGrade(id==='la'?'la':'island',exposure);
+ postFX.setGrade(id==='la'?'la':'island',exposure,n);
  if(water&&water.material&&water.material.uniforms.waterColor){
   _cA.setHex(a.water);_cB.setHex(0x081a2c);
   water.material.uniforms.waterColor.value.copy(_cA.lerp(_cB,n));
