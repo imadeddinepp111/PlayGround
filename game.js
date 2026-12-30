@@ -4464,12 +4464,21 @@ function updateVehicle(dt,time){
  // the residual crest/dip at its own contact patch (kept inside the wheel arches when compressed)
  wheelRoot.rotation.x=car.pitch;wheelRoot.rotation.z=car.roll;
  const wheelH=[hFL,hFR,hRL,hRR];
+ // rough-ground / driveline chatter amplitude: dirt & sand buzz the wheels, asphalt only whispers
+ const wheelRough=car.offRoad?clamp(spd/18,0,1)*(car.onSand?.95:car.onDirt?.7:.85):(car.onDirt?.55:clamp((spd-16)/42,0,1)*.24);
  for(let wi=0;wi<wheels.length;wi++){
   const w=wheels[wi];
   const planeY=w.localX*Math.sin(car.roll)-w.localZ*Math.sin(car.pitch);
   const target=clamp(wheelH[wi]-car.y-planeY,-.17,.022);
   w.travel+=(target-w.travel)*Math.min(1,dt*18);
-  w.steer.position.y=w.restY+w.travel;
+  // per-wheel high-frequency shiver: terrain chatter + wheelspin/ABS judder + faint idle tick
+  const ph=wi*1.87+car.x*.37+car.z*.29;
+  const chatter=(Math.sin(time*68+ph)+.45*Math.sin(time*103+ph*1.7))*wheelRough*.014;
+  const judderAmp=clamp(Math.max(car.wheelSlip||0,car.absActive?.75:0),0,1.4);
+  const judder=(spd>2&&(car.wheelSlip>.25||car.absActive))?Math.sin(time*84+ph*2.3)*.007*judderAmp:0;
+  const vib=clamp(chatter+judder,-.032,.032);
+  w.vib=(w.vib||0)+(vib-(w.vib||0))*Math.min(1,dt*38);
+  w.steer.position.y=w.restY+w.travel+w.vib;
  }
  // contact shadow softens as the body lifts on its springs and lies flat on the slope
  contactShadowMat.opacity=clamp(.7+car.bounce*1.4,.5,.82);
