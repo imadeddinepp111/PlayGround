@@ -1246,7 +1246,7 @@ export function buildLosAngelesWorld(ctx){
  // ---------- terrain mesh with vertex colours ----------
  {
   const W=1720,D=1900,CX=0,CZ=-140;
-  const segX=lowSpec?150:240,segZ=lowSpec?170:276;
+  const segX=lowSpec?164:300,segZ=lowSpec?184:344;
   const geo=new THREE.PlaneGeometry(W,D,segX,segZ);
   geo.rotateX(-Math.PI/2);
   const pos=geo.attributes.position,uv=geo.attributes.uv;
@@ -1294,9 +1294,17 @@ export function buildLosAngelesWorld(ctx){
      const cm=1-smoothstep(ri.half+ri.bank-2,ri.half+ri.bank+2.5,ri.d);
      r+=(concC[0]*.94-r)*cm;g+=(concC[1]*.94-g)*cm;b+=(concC[2]*.94-b)*cm;
     }
-    // sandy shore
+    // sandy shore: warm dry berm, darker wet band at the surf line and faint wind ripples
     const bm=clamp(beach*(0.75+n1*.35),0,1);
-    if(bm>0){r+=(sandC[0]+(n1-.5)*.06-r)*bm;g+=(sandC[1]+(n1-.5)*.05-g)*bm;b+=(sandC[2]+(n2-.5)*.05-b)*bm;}
+    if(bm>0){
+     r+=(sandC[0]+(n1-.5)*.06-r)*bm;g+=(sandC[1]+(n1-.5)*.05-g)*bm;b+=(sandC[2]+(n2-.5)*.05-b)*bm;
+     const wet=1-smoothstep(seaLevel+.12,seaLevel+1.05,y);
+     const wf=1-.20*wet*bm;
+     r*=wf;g*=wf*1.015;b*=wf*1.04;
+     const ripple=.5+.5*Math.sin(x*.42+z*.23+n1*4.2);
+     const rip=(ripple-.5)*.06*bm;
+     r+=rip;g+=rip*.9;b+=rip*.72;
+    }
     // gentle overall variation
     const shade=.93+n2*.14;
     r*=shade*1.14;g*=shade*1.12;b*=shade*1.1;
@@ -1316,6 +1324,31 @@ export function buildLosAngelesWorld(ctx){
     }
    }
    colors[i*3]=clamp(r,0,1);colors[i*3+1]=clamp(g,0,1);colors[i*3+2]=clamp(b,0,1);
+  }
+  // exposed rock strata on steep faces, derived from the finished height grid (no extra height samples)
+  {
+   const cols=segX+1,rows=segZ+1,dx=W/segX,dz=D/segZ;
+   for(let i=0;i<pos.count;i++){
+    const y=pos.getY(i);
+    if(y<seaLevel+.35)continue;
+    const ix=i%cols,iz=(i/cols)|0;
+    const hl=pos.getY(ix>0?i-1:i),hr=pos.getY(ix<cols-1?i+1:i);
+    const hu=pos.getY(iz>0?i-cols:i),hd=pos.getY(iz<rows-1?i+cols:i);
+    const slope=Math.hypot((hr-hl)/((ix>0&&ix<cols-1)?2*dx:dx),(hd-hu)/((iz>0&&iz<rows-1)?2*dz:dz));
+    const cliff=smoothstep(.30,.82,slope);
+    if(cliff<.01)continue;
+    const x=pos.getX(i),z=pos.getZ(i);
+    const n=hash2(x*.093+1.3,z*.087-2.1),n2=hash2(x*.29-4,z*.31+2);
+    const strata=.5+.5*Math.sin(y*1.15+slope*2.6+n*3.1);
+    const crev=clamp(n2*1.25-.12,0,1);
+    const rr=.40+.17*strata+.11*n,gg=.375+.15*strata+.10*n,bb=.335+.12*strata+.085*n;
+    const k=cliff*(.52+.32*n)*(1-.18*crev);
+    colors[i*3]+=(rr-colors[i*3])*k;
+    colors[i*3+1]+=(gg-colors[i*3+1])*k;
+    colors[i*3+2]+=(bb-colors[i*3+2])*k;
+    const face=clamp(.5+(hr-hl)/(dx*3.2),0,1),sh=.92+face*.16;
+    colors[i*3]*=sh;colors[i*3+1]*=sh;colors[i*3+2]*=sh;
+   }
   }
   geo.setAttribute('color',new THREE.BufferAttribute(colors,3));
   pos.needsUpdate=true;geo.computeVertexNormals();
@@ -1813,7 +1846,7 @@ export function buildLosAngelesWorld(ctx){
   return {y:gh,onRoad:false,q,ground:gh,natural:'dirt'};
  }
  function surfaceGrip(surf,x,z){
-  if(surf.dirt)return {mu:.56,roll:5.4,bump:.013,soft:4.8,type:'dirt',label:'طريق ترابي',dust:'dirt',track:1};
+  if(surf.dirt)return {mu:.60,roll:3.0,bump:.013,soft:4.2,type:'dirt',label:'طريق ترابي',dust:'dirt',track:1};
   if(surf.onRoad){
    const q=surf.q;
    if(q.cls==='pier')return {mu:.97,roll:1.06,bump:.0018,soft:0,type:'wood',label:'خشب الرصيف',track:0};
@@ -1827,9 +1860,9 @@ export function buildLosAngelesWorld(ctx){
   }
   const nat=surf.natural||'dirt';
   if(nat==='water')return {mu:.22,roll:16.0,bump:.021,soft:18.0,type:'water',label:'ماء',dust:'water',track:0};
-  if(nat==='sand')return {mu:.46,roll:8.8,bump:.017,soft:13.5,type:'sand',label:'رمل',dust:'sand',track:1};
-  if(nat==='grass')return {mu:.62,roll:5.0,bump:.01,soft:4.0,type:'grass',label:'عشب',dust:'grass',track:1};
-  return {mu:.58,roll:5.5,bump:.012,soft:4.6,type:'dirt',label:'تراب',dust:'dirt',track:1};
+  if(nat==='sand')return {mu:.50,roll:5.2,bump:.017,soft:11.5,type:'sand',label:'رمل',dust:'sand',track:1};
+  if(nat==='grass')return {mu:.66,roll:3.0,bump:.01,soft:3.6,type:'grass',label:'عشب',dust:'grass',track:1};
+  return {mu:.62,roll:3.1,bump:.012,soft:4.0,type:'dirt',label:'تراب',dust:'dirt',track:1};
  }
  function zoneAt(x,z,y,surf){
   if(surf&&surf.q&&surf.q.road&&surf.q.cls==='freeway'&&surf.q.dist<surf.q.width/2+.6){
@@ -2076,6 +2109,32 @@ export function buildLosAngelesWorld(ctx){
     const sg=new THREE.BoxGeometry(sw,.28,sd);sg.translate(sx,roofTop+.14,sz);
     if(rot)sg.rotateY(rot);sg.translate(x,y,z);
     put('glow',sg,0x9fb4bd);
+   }
+  }
+  // ---------- rooftop solar arrays on sunny flat roofs ----------
+  if(!lowSpec&&!resiHouse&&!hasTier&&opts.units!==false&&!opts.crown&&h>=5&&h<=30&&w>=5.6&&d>=5.6&&rand()<.38){
+   const roofTop=h+.55;
+   const side=rand()<.5?-1:1;
+   const pw=Math.min(w*.30,2.8),pd=Math.min(d*.46,4.6);
+   const rows=Math.max(2,Math.min(5,Math.floor(pd/.92)));
+   const rowGap=pd/rows,pz0=-(pd-rowGap)/2;
+   const px=side*(w/2-pw*.5-.55),tilt=-.34;
+   for(let r=0;r<rows;r++){
+    const zc=pz0+r*rowGap;
+    const pg=new THREE.BoxGeometry(pw,.065,rowGap*.78);
+    pg.rotateX(tilt);pg.translate(px,roofTop+.30,zc);
+    if(rot)pg.rotateY(rot);pg.translate(x,y,z);
+    put('metal',pg,r%2?0x17354d:0x1b3d58);
+    const fg=new THREE.BoxGeometry(pw+.08,.045,rowGap*.82);
+    fg.rotateX(tilt);fg.translate(px,roofTop+.255,zc);
+    if(rot)fg.rotateY(rot);fg.translate(x,y,z);
+    put('solid',fg,0x9aa3a8);
+    for(const lx of [-pw*.32,pw*.32]){
+     const leg=new THREE.BoxGeometry(.06,.26,.06);
+     leg.translate(px+lx,roofTop+.13,zc);
+     if(rot)leg.rotateY(rot);leg.translate(x,y,z);
+     put('metal',leg,0x5a6267);
+    }
    }
   }
   // ---------- architectural trim: plinth, belt courses, cornice, pilasters/fins, balconies, awnings & AC units ----------
@@ -4623,6 +4682,217 @@ export function buildLosAngelesWorld(ctx){
  }
 
  // =====================================================================================
+ // 9b. GROUND COVER & ROCK DETAIL — park lawns, hillside scrub, desert brush, dune grass,
+ // boulders and driftwood. Instanced tufts sway in the wind; rocks merge into static buckets.
+ // =====================================================================================
+ const grassUniforms={uTime:{value:0}};
+ {
+  const tuftTex=canvasTex(128,128,(g,w,h)=>{
+   g.clearRect(0,0,w,h);
+   const rng=seeded(6151);
+   const drawBlade=(bx,by,tx,ty,cx,cy,w0,shade)=>{
+    const N=7,L=[],R=[];
+    for(let i=0;i<=N;i++){
+     const t=i/N,it=1-t;
+     const px=it*it*bx+2*it*t*cx+t*t*tx,py=it*it*by+2*it*t*cy+t*t*ty;
+     const dx=2*it*(cx-bx)+2*t*(tx-cx),dy=2*it*(cy-by)+2*t*(ty-cy);
+     const l=Math.hypot(dx,dy)||1,nx=-dy/l,ny=dx/l;
+     const ww=w0*(1-t)*(0.55+0.45*(1-t));
+     L.push([px+nx*ww,py+ny*ww]);R.push([px-nx*ww,py-ny*ww]);
+    }
+    const gr=g.createLinearGradient(bx,by,tx,ty);
+    gr.addColorStop(0,`rgb(${Math.round(shade*.62)},${Math.round(shade*.66)},${Math.round(shade*.5)})`);
+    gr.addColorStop(1,`rgb(${Math.round(shade)},${Math.round(shade+4)},${Math.round(shade*.86)})`);
+    g.fillStyle=gr;g.beginPath();g.moveTo(L[0][0],L[0][1]);
+    for(let i=1;i<=N;i++)g.lineTo(L[i][0],L[i][1]);
+    for(let i=N;i>=0;i--)g.lineTo(R[i][0],R[i][1]);
+    g.closePath();g.fill();
+   };
+   for(let i=0;i<14;i++){
+    const bx=18+rng()*92,lean=(rng()-.5)*72,tx=bx+lean,ty=10+rng()*46;
+    drawBlade(bx,h+2,tx,ty,bx+lean*.26+(rng()-.5)*10,h*.47,2.4+rng()*1.7,196+rng()*30);
+   }
+   for(let i=0;i<18;i++){
+    const bx=14+rng()*100,lean=(rng()-.5)*82,tx=bx+lean,ty=8+rng()*44;
+    drawBlade(bx,h+2,tx,ty,bx+lean*.24+(rng()-.5)*12,h*.46,2.5+rng()*1.9,214+rng()*41);
+   }
+   for(let i=0;i<5;i++){
+    const bx=22+rng()*84,tx=bx+(rng()-.5)*38,ty=8+rng()*28;
+    g.strokeStyle='rgba(226,214,168,.95)';g.lineWidth=1.4;
+    g.beginPath();g.moveTo(bx,h);g.quadraticCurveTo(bx+(tx-bx)*.3,h*.5,tx,ty);g.stroke();
+    g.fillStyle='rgba(236,222,176,.95)';g.beginPath();g.ellipse(tx,ty,2.4,6.4,(tx-bx)*.02,0,Math.PI*2);g.fill();
+   }
+  });
+  tuftTex.wrapS=tuftTex.wrapT=THREE.ClampToEdgeWrapping;
+  const p1=new THREE.PlaneGeometry(1,1,1,1);p1.translate(0,.5,0);
+  const p2=p1.clone();p2.rotateY(Math.PI/2);
+  const planes=[p1,p2];
+  if(!lowSpec){const p3=p1.clone();p3.rotateY(Math.PI/4);planes.push(p3);}
+  const tuftGeo=mergeGeometries(planes,false);
+  const gp=tuftGeo.attributes.position,gc=new Float32Array(gp.count*3);
+  for(let i=0;i<gp.count;i++){const t=clamp(gp.getY(i),0,1),b=.5+.5*Math.sqrt(t);gc[i*3]=b;gc[i*3+1]=b;gc[i*3+2]=b*.9;}
+  tuftGeo.setAttribute('color',new THREE.Float32BufferAttribute(gc,3));
+  const tuftMat=new THREE.MeshStandardMaterial({map:tuftTex,alphaTest:.38,side:THREE.DoubleSide,roughness:.94,metalness:0,envMapIntensity:.16,vertexColors:true});
+  tuftMat.name='la-groundcover';
+  tuftMat.onBeforeCompile=sh=>{
+   sh.uniforms.uTime=grassUniforms.uTime;
+   sh.vertexShader='uniform float uTime;\n'+sh.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+    #ifdef USE_INSTANCING
+     vec2 ip=vec2(instanceMatrix[3][0],instanceMatrix[3][2]);
+     float sw=sin(uTime*1.65+ip.x*.29+ip.y*.35)+0.5*sin(uTime*3.3+ip.x*.77-ip.y*.51);
+     float tip=uv.y*uv.y;
+     transformed.x+=sw*tip*0.15;
+     transformed.z+=cos(uTime*1.35+ip.x*.25+ip.y*.41)*tip*0.1;
+    #endif`);
+  };
+  tuftMat.customProgramCacheKey=()=>'la-grass-wind-v1';
+  const target=lowSpec?1500:5600;
+  const tuftMesh=new THREE.InstancedMesh(tuftGeo,tuftMat,target);
+  tuftMesh.name='la-groundcover';tuftMesh.frustumCulled=false;tuftMesh.castShadow=false;tuftMesh.receiveShadow=true;
+  const dummy=new THREE.Object3D(),colObj=new THREE.Color();
+  const rng=seeded(8831);
+  let placed=0,attempts=0;
+  while(placed<target&&attempts<target*26){
+   attempts++;
+   const roll=rng();
+   let x,z,kind;
+   if(roll<.36){
+    kind='park';
+    const pk=PARKS[Math.floor(rng()*PARKS.length)];
+    const a=rng()*Math.PI*2,rr=Math.sqrt(rng())*.92;
+    x=pk.x+Math.cos(a)*pk.rx*rr;z=pk.z+Math.sin(a)*pk.rz*rr;
+   }else if(roll<.68){
+    kind='hill';
+    if(rng()<.16){x=-590+rng()*170;z=420+rng()*190;}
+    else{x=-560+rng()*1110;z=-625+rng()*445;}
+    if(hillsMain(x,z)+hillsPV(x,z)<4.5)continue;
+   }else if(roll<.86){
+    kind='desert';
+    x=-520+rng()*1200;z=-955+rng()*350;
+    if(desertAmount(x,z)<.45)continue;
+   }else{
+    kind='beach';
+    if(rng()<.72){x=-495+rng()*105;z=-420+rng()*960;}
+    else{x=rng()*360;z=545+rng()*80;}
+   }
+   if(x<BOUNDS.xMin+14||x>BOUNDS.xMax-14||z<BOUNDS.zMin+14||z>BOUNDS.zMax-14)continue;
+   if(landMask(x,z)<.88)continue;
+   if(inAirport(x,z)||inPort(x,z)||onTerminalIsland(x,z)>.05)continue;
+   if(stadiumMask(x,z)>.03||dodgerMask(x,z)>.03)continue;
+   const gh=groundHeight(x,z);
+   if(gh<seaLevel+.55)continue;
+   const q=roadQuery(x,z,gh);
+   if(q.road&&q.dist<q.halfW+(q.cls==='freeway'?4.4:q.cls==='dirt'?1.6:2.9))continue;
+   if(slabAt(x,z))continue;
+   if(inReserved(x,z,.55))continue;
+   const ri=riverInfo(x,z);if(ri.d<ri.half+ri.bank+1.6)continue;
+   const beach=beachAmount(x,z,gh);
+   if(kind==='beach'){
+    if(beach<.16||beach>.8||gh<seaLevel+.28)continue;
+   }else{
+    if(beach>.25)continue;
+    if(kind==='park'&&parkAmount(x,z)<.35)continue;
+    if(kind==='hill'){
+     if(gh>BASE+68)continue;
+     const e=1.8;
+     const sl=Math.hypot((groundHeight(x+e,z)-groundHeight(x-e,z))/(2*e),(groundHeight(x,z+e)-groundHeight(x,z-e))/(2*e));
+     if(sl>1.05)continue;
+    }
+    if(kind==='desert'){
+     if(lakeDist(x,z)<1.06||desertAmount(x,z)<.5)continue;
+    }
+   }
+   let w,hgt,cr,cg,cb;
+   if(kind==='park'){
+    w=.5+rng()*.55;hgt=.32+rng()*.42;
+    const g=rng();cr=.72+.25*g;cg=.86+.13*g;cb=.48+.2*g;
+    if(rng()<.08){cr=.98;cg=.92;cb=.68;}
+   }else if(kind==='hill'){
+    w=.65+rng()*.85;hgt=.42+rng()*.72;
+    const dry=rng();cr=.72+.24*dry;cg=.7+.18*dry;cb=.4+.22*dry;
+   }else if(kind==='desert'){
+    w=.55+rng()*.8;hgt=.36+rng()*.55;
+    const dry=rng();cr=.82+.15*dry;cg=.72+.14*dry;cb=.44+.16*dry;
+   }else{
+    w=.45+rng()*.65;hgt=.32+rng()*.42;
+    const dry=rng();cr=.78+.16*dry;cg=.8+.13*dry;cb=.58+.16*dry;
+   }
+   dummy.position.set(x,gh-.025,z);
+   dummy.rotation.set(0,rng()*Math.PI*2,0);
+   dummy.scale.set(w,hgt,w);
+   dummy.updateMatrix();
+   tuftMesh.setMatrixAt(placed,dummy.matrix);
+   colObj.setRGB(cr,cg,cb);
+   tuftMesh.setColorAt(placed,colObj);
+   placed++;
+  }
+  tuftMesh.count=placed;
+  tuftMesh.instanceMatrix.needsUpdate=true;
+  if(tuftMesh.instanceColor)tuftMesh.instanceColor.needsUpdate=true;
+  root.add(tuftMesh);
+ }
+ // ---------- boulders & rock outcrops on the hills and desert buttes ----------
+ {
+  const rng=seeded(4277);
+  const palette=[0x8a8172,0x9a8f7c,0x7b7468,0xa2937a,0x6f6a60,0x91887a];
+  const target=lowSpec?55:170;
+  let placed=0,attempts=0;
+  while(placed<target&&attempts<target*40){
+   attempts++;
+   let x,z;
+   const roll=rng();
+   if(roll<.42){ // Santa Monica / Hollywood hills
+    x=-560+rng()*1110;z=-625+rng()*445;
+    if(hillsMain(x,z)+hillsPV(x,z)<7)continue;
+   }else if(roll<.62){ // Palos Verdes
+    x=-590+rng()*170;z=420+rng()*190;
+    if(hillsPV(x,z)<5)continue;
+   }else{ // desert buttes & ridges
+    x=-520+rng()*1200;z=-955+rng()*350;
+    if(desertAmount(x,z)<.5)continue;
+   }
+   if(x<BOUNDS.xMin+16||x>BOUNDS.xMax-16||z<BOUNDS.zMin+16||z>BOUNDS.zMax-16)continue;
+   if(landMask(x,z)<.9||inAirport(x,z)||inPort(x,z)||onTerminalIsland(x,z)>.05)continue;
+   const gh=groundHeight(x,z);
+   if(gh<seaLevel+1.2)continue;
+   if(beachAmount(x,z,gh)>.2)continue;
+   if(slabAt(x,z)||inReserved(x,z,1.2))continue;
+   if(roadClearance(x,z)<2.7)continue;
+   const ri=riverInfo(x,z);if(ri.d<ri.half+ri.bank+3)continue;
+   const e=2.2;
+   const sl=Math.hypot((groundHeight(x+e,z)-groundHeight(x-e,z))/(2*e),(groundHeight(x,z+e)-groundHeight(x,z-e))/(2*e));
+   if(sl<.12||sl>1.35)continue;
+   const r=.35+Math.pow(rng(),2.1)*1.85;
+   const sy=.55+rng()*.35,sx=.85+rng()*.45,sz=.85+rng()*.45;
+   const geo=new THREE.DodecahedronGeometry(r,r>1.15?1:0);
+   geo.scale(sx,sy,sz);
+   geo.rotateX(rng()*.9);geo.rotateY(rng()*6.283);geo.rotateZ((rng()-.5)*.8);
+   geo.translate(x,gh+r*sy*.38,z);
+   put('solid',geo,palette[Math.floor(rng()*palette.length)]);
+   if(r>1.05)addCircleCollider(x,z,r*.7);
+   placed++;
+  }
+ }
+ // ---------- weathered driftwood along the wrack line ----------
+ {
+  const rng=seeded(5507);
+  const spots=[[-455,60],[-447,190],[-452,335],[-440,430],[-410,500],[55,584],[165,588],[275,598]];
+  for(let k=0;k<spots.length;k++){
+   const [bx,bz]=spots[k];
+   for(let n=0;n<3;n++){
+    const x=bx+(rng()-.5)*34,z=bz+(rng()-.5)*22;
+    const gh=groundHeight(x,z);
+    if(gh<seaLevel+.18||beachAmount(x,z,gh)<.15)continue;
+    const len=1.2+rng()*2.6,rad=.08+rng()*.09;
+    const g=new THREE.CylinderGeometry(rad*.75,rad,len,6);
+    g.rotateZ(Math.PI/2+(rng()-.5)*.2);g.rotateY(rng()*Math.PI);
+    g.translate(x,gh+rad*.7,z);
+    put('wood',g,rng()<.5?0x9a8a74:0x857765);
+   }
+  }
+ }
+
+ // =====================================================================================
  // 10. DYNAMIC LIFE — boats, ferry & airliner on approach over the Westside
  // =====================================================================================
  const boats=[];
@@ -4959,6 +5229,7 @@ export function buildLosAngelesWorld(ctx){
   if(peds.body)peds.body.material.envMapIntensity=.32*(1-n*.72);
  }
  function update(dt,time){
+  grassUniforms.uTime.value=time;
   updateLivingCity(dt,time);
   if(ferrisWheel)ferrisWheel.rotation.x=time*.16;
   riverNormal.offset.y=(time*.06)%1;

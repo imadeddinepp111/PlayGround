@@ -2867,7 +2867,7 @@ const BODY_KEYS=[
  const bodyStations=stationsFromKeys(BODY_KEYS,isMobile?8:15);
  // real wheel-well openings cut out of the shell so steered/compressed wheels never slice through the fenders
  const WHEEL_AXLES=[1.42,-1.40];
- const CUT_R=.43,ARCH_CY=.36;
+ const CUT_R=.445,ARCH_CY=.36;
  // High-poly body: the superellipse section is resampled at equal arc length so the flat flanks,
  // fenders and hood get evenly dense quads (clean arch cut-outs, smooth reflections, no long stretched faces).
  const bodyRingN=isMobile?80:144;
@@ -3017,6 +3017,22 @@ for(const sx of [-1,1])for(const az of [1.42,-1.40]){
   // slim hood vents
   addBox(.20,.014,.34,grilleMat,sx*.355,.862,1.30,.095,0,sx*-.04);
   for(const vz of [1.20,1.31,1.42])addBox(.18,.010,.028,carTrimMat,sx*.355,.869-(vz-1.30)*.095,1.30+(vz-1.30),.095,0,sx*-.04);
+  // projector lens stack inside each headlight housing (visible up close)
+  addCyl(.034,.038,.032,isMobile?16:26,carChromeMat,sx*.718,.708,2.178,Math.PI/2,0,sx*.28);
+  addCyl(.026,.028,.034,isMobile?14:24,headMat,sx*.718,.708,2.196,Math.PI/2,0,sx*.28);
+  addCyl(.030,.034,.030,isMobile?14:24,carChromeMat,sx*.760,.707,2.145,Math.PI/2,0,sx*.28);
+  addCyl(.023,.025,.032,isMobile?12:20,headMat,sx*.760,.707,2.161,Math.PI/2,0,sx*.28);
+  addBox(.012,.060,.085,carChromeMat,sx*.445,.702,2.206,0,sx*.34,.04);
+  // horizontal DRL blades tucked under the main lens
+  addBox(.19,.010,.028,drlMat,sx*.615,.650,2.196,0,sx*.34,.04);
+  // twin canards on the bumper shoulder
+  addBox(.17,.014,.07,carTrimMat,sx*.805,.385,2.055,0,sx*.42,.08);
+  addBox(.13,.012,.055,carTrimMat,sx*.825,.325,2.03,0,sx*.42,.05);
+  // front parking sensors & tow-hook cover
+  addCyl(.013,.013,.02,isMobile?10:16,carChromeMat,sx*.36,.555,2.245,Math.PI/2,0,0);
+  addCyl(.013,.013,.02,isMobile?10:16,carChromeMat,sx*.53,.555,2.19,Math.PI/2,0,0);
+  // splitter support stay
+  addBeam([sx*.42,.228,2.21],[sx*.44,.335,2.16],.014,.012,carTrimMat);
   // mirrors: stem, painted cap, mirror glass
   addBeam([sx*.805,.878,.72],[sx*.90,.952,.68],.045,.032,carTrimMat);
   addEllipsoid(1,.105,.055,.07,carPaint,sx*.955,.965,.665);
@@ -3139,6 +3155,7 @@ for(const [sx,wz,front] of [[-1,1.42,true],[1,1.42,true],[-1,-1.40,false],[1,-1.
  }
  wheels.push({steer,spin,front,localX:wx,localZ:wz,restY:WHEEL_R,travel:0});
 }
+const WHEEL_TRACK_HALF=.84,WHEEL_FRONT_Z=1.42,WHEEL_REAR_Z=-1.40;
 
 // ---- soft contact shadow hugging the tyres (grounds the car even in flat overcast light) ----
 const contactShadowTex=(()=>{
@@ -3153,7 +3170,8 @@ const contactShadowTex=(()=>{
 const contactShadowMat=new THREE.MeshBasicMaterial({map:contactShadowTex,transparent:true,opacity:.72,depthWrite:false,toneMapped:false,polygonOffset:true,polygonOffsetFactor:-4});
 const contactShadow=new THREE.Mesh(new THREE.PlaneGeometry(2.9,5.5),contactShadowMat);
 contactShadow.rotation.x=-Math.PI/2;contactShadow.position.y=.045;contactShadow.renderOrder=1;
-carRoot.add(contactShadow);
+// tilt group lets the soft shadow lie flat on a hillside instead of clipping through the slope
+const contactShadowTilt=new THREE.Group();contactShadowTilt.add(contactShadow);carRoot.add(contactShadowTilt);
 
 
 // ===== Local reflection probe: real-time city & sky reflections on the car paint, glass and chrome =====
@@ -3332,10 +3350,10 @@ function addSkidQuad(x,y,z,dirX,dirZ,len,halfW){
  const px=-dirZ, pz=dirX; // perpendicular
  const o=skidCursor*12;skidCursor=(skidCursor+1)%SKID_MAX;
  const ax=x-dirX*len/2,az=z-dirZ*len/2,bx=x+dirX*len/2,bz=z+dirZ*len/2;
- skidPos[o]=ax+px*halfW;skidPos[o+1]=y;skidPos[o+2]=az+pz*halfW;
- skidPos[o+3]=ax-px*halfW;skidPos[o+4]=y;skidPos[o+5]=az-pz*halfW;
- skidPos[o+6]=bx+px*halfW;skidPos[o+7]=y;skidPos[o+8]=bz+pz*halfW;
- skidPos[o+9]=bx-px*halfW;skidPos[o+10]=y;skidPos[o+11]=bz-pz*halfW;
+ // each corner samples the ground so rubber marks hug crests, cambers and kerbs instead of floating
+ const putV=(k,cx,cz)=>{skidPos[o+k*3]=cx;skidPos[o+k*3+1]=surfaceInfo(cx,cz,y).y+.042;skidPos[o+k*3+2]=cz;};
+ putV(0,ax+px*halfW,az+pz*halfW);putV(1,ax-px*halfW,az-pz*halfW);
+ putV(2,bx+px*halfW,bz+pz*halfW);putV(3,bx-px*halfW,bz-pz*halfW);
  skidGeo.attributes.position.needsUpdate=true;
 }
 // Soft-soil wheel ruts: darker tracks pressed into grass, wet mud & sand (ring buffer, same quad layout)
@@ -3352,10 +3370,9 @@ let trackCursor=0,trackDist=0;
 function addTrackQuad(x,y,z,dirX,dirZ,len,halfW){
  const px=-dirZ,pz=dirX,o=trackCursor*12;trackCursor=(trackCursor+1)%TRACK_MAX;
  const ax=x-dirX*len/2,az=z-dirZ*len/2,bx=x+dirX*len/2,bz=z+dirZ*len/2;
- trackPos[o]=ax+px*halfW;trackPos[o+1]=y;trackPos[o+2]=az+pz*halfW;
- trackPos[o+3]=ax-px*halfW;trackPos[o+4]=y;trackPos[o+5]=az-pz*halfW;
- trackPos[o+6]=bx+px*halfW;trackPos[o+7]=y;trackPos[o+8]=bz+pz*halfW;
- trackPos[o+9]=bx-px*halfW;trackPos[o+10]=y;trackPos[o+11]=bz-pz*halfW;
+ const putV=(k,cx,cz)=>{trackPos[o+k*3]=cx;trackPos[o+k*3+1]=surfaceInfo(cx,cz,y).y+.036;trackPos[o+k*3+2]=cz;};
+ putV(0,ax+px*halfW,az+pz*halfW);putV(1,ax-px*halfW,az-pz*halfW);
+ putV(2,bx+px*halfW,bz+pz*halfW);putV(3,bx-px*halfW,bz-pz*halfW);
  trackGeo.attributes.position.needsUpdate=true;
 }
 
@@ -3371,6 +3388,7 @@ const car={
  throttle:0,brake:0,handbrake:0,rpm:900,gear:1,shiftTimer:0,
  aLong:0,aLat:0,wheelSlip:0,driftAmount:0,brakeHard:0,hitTimer:0,
  surfaceGrip:1,surfaceType:'asphalt',surfaceLabel:'أسفلت',surfaceTrack:0,surfaceDust:'',
+ slopeF:0,slopeR:0,slopeGrip:1,revTimer:0,
  absActive:false,tcsActive:false,absPhase:0,sinkage:0,speedKmh:0
 };
 const input={gas:false,brake:false,left:false,right:false,drift:false};
@@ -3834,7 +3852,7 @@ function resetCar(quiet=false){
  car.pitch=car.roll=car.pitchDyn=car.rollDyn=car.pitchVel=car.rollVel=car.bounce=car.bounceVel=0;
  car.shake=0;car.throttle=car.brake=car.handbrake=0;car.rpm=900;car.gear=1;car.shiftTimer=0;car.hitTimer=0;
  car.aLong=car.aLat=car.wheelSlip=car.driftAmount=car.brakeHard=0;
- car.absActive=car.tcsActive=false;car.absPhase=0;car.sinkage=0;
+ car.absActive=car.tcsActive=false;car.absPhase=0;car.sinkage=0;car.slopeF=car.slopeR=0;car.slopeGrip=1;car.revTimer=0;
  snapCamera();if(!quiet)showToast('تمت إعادة التموضع على الطريق',1800);
 }
 addEventListener('keydown',e=>{
@@ -3989,11 +4007,18 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  const speed=Math.hypot(vf,vl),aspeed=Math.abs(vf);
  const surf=surfaceInfo(car.x,car.z,car.y);
  const ginfo=surfaceGrip(surf,car.x,car.z);
- const mu=ginfo.mu;
+ // hillside physics: gravity pulls along the local terrain plane and steep/loose slopes shed grip
+ const slopeF=clamp(car.slopeF||0,-1.6,1.6),slopeR=clamp(car.slopeR||0,-1.6,1.6);
+ const slopeMag=Math.hypot(slopeF,slopeR);
+ const offRoadNow=!surf.onRoad&&!surf.slab;
+ const steep=clamp((slopeMag-.16)/.78,0,1);
+ const slopeGrip=1-(offRoadNow?.32:.15)*steep;
+ const mu=ginfo.mu*slopeGrip;
+ car.slopeGrip=slopeGrip;
  // Slight front-biased understeer balance (front axle steers, rear axle puts power down).
  const FRONT_GRIP=.97,REAR_GRIP=1.03;
  car.onRoad=!!(surf.onRoad&&surf.dirt!==true);car.onDirt=!!surf.dirt;
- car.offRoad=!surf.onRoad&&!surf.slab;car.onGrass=!car.onRoad&&ginfo.type==='grass';car.onSand=ginfo.type==='sand';
+ car.offRoad=offRoadNow;car.onGrass=!car.onRoad&&ginfo.type==='grass';car.onSand=ginfo.type==='sand';
  car.surfaceGrip=mu;car.surfaceType=ginfo.type;car.surfaceLabel=ginfo.label||'أسفلت';car.surfaceTrack=ginfo.track||0;car.surfaceDust=ginfo.dust||'';
  car.sinkage+=((car.offRoad?1:0)-car.sinkage)*Math.min(1,h*3.5);
  const handbrake=driftKey?1:0;car.handbrake=handbrake;
@@ -4011,9 +4036,12 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  if(car.shiftTimer>0)car.shiftTimer=Math.max(0,car.shiftTimer-h);
  if(car.gear===-1){
   if(thr&&!brk&&car.speedF>=-0.6&&car.shiftTimer<=0){car.gear=1;car.shiftTimer=.24;}
+  car.revTimer=0;
  }else if(brk&&!thr&&car.speedF<=0.55&&car.shiftTimer<=0){
-  car.gear=-1;car.shiftTimer=.28;
- }
+  // brief brake-hold before reverse engages so slowing to a stop on a hill does not lurch backwards
+  car.revTimer=(car.revTimer||0)+h;
+  if(car.revTimer>.24){car.gear=-1;car.shiftTimer=.28;car.revTimer=0;}
+ }else car.revTimer=0;
  let driveIn=0,brakeIn=0;
  if(car.gear===-1){driveIn=brk?1:0;brakeIn=(thr&&!brk)?1:0;}
  else{driveIn=thr?1:0;brakeIn=brk?1:0;}
@@ -4030,6 +4058,7 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
   targetRpm=Math.max(VEH.idleRpm+(driveIn?110:0),wheelRpm,VEH.idleRpm+launch);
  }
  if(car.shiftTimer>0&&car.gear>0)targetRpm=Math.max(VEH.idleRpm,wheelRpm*.98);
+ if(driveIn>.2)targetRpm+=clamp(car.wheelSlip||0,0,1.4)*820;
  car.rpm+=(targetRpm-car.rpm)*Math.min(1,h*(car.shiftTimer>0?10.5:9.0));
  car.rpm=clamp(car.rpm,VEH.idleRpm,7900);
  if(car.shiftTimer<=0&&car.gear>0){
@@ -4077,7 +4106,11 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  // ---- rear traction limit / wheelspin (stability control trims torque under cornering & slides unless drifting) ----
  // Slight front-biased understeer balance (front axle does the steering, rear axle puts power down).
  const rearGripMul=handbrake?.44:(driftKey?.87:mix(1,.95,smoothstep(.16,.5,slipAbs)));
- const maxRearTrac=muR*Fzr*(handbrake?.9:.97);
+ // low-grip terrain sends some torque forward like an AWD system so loose hills stay climbable;
+ // sealed asphalt keeps the rear-biased balance that makes power-on drifts work
+ const frontAssist=car.offRoad?.85:.18;
+ const drivenLoad=Fzr+Fzf*frontAssist;
+ const maxRearTrac=muR*drivenLoad*(handbrake?.9:.97);
  const cornering=smoothstep(.03,.16,Math.abs(delta))*smoothstep(3,16,aspeed);
  const slide=smoothstep(.045,.19,slipAbs);
  const yawTarget=vf*Math.tan(delta)/VEH.wheelbase;
@@ -4085,7 +4118,7 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  // Stability control steps aside when the driver is holding a slide on throttle or counter-steering,
  // so drift entry (handbrake / Scandinavian flick) and throttle-on drifts stay controllable.
  const counter=(-Math.sign(car.slipAngle||0)*steerIn)>.25;
- let tcCut=driftKey?0:clamp(.42*cornering+.64*slide+.24*smoothstep(.18,.6,yawErr),0,.90);
+ let tcCut=driftKey?0:clamp(.42*cornering+.64*slide+.24*smoothstep(.18,.6,yawErr)+.30*clamp(car.wheelSlip||0,0,1.2),0,.90);
  if(slide>.18&&thr>.25&&(counter||slipAbs>.16))tcCut*=.32;
  const driveForceEff=driveForce*(1-tcCut);
  let FxRdrive=clamp(driveForceEff,-maxRearTrac,maxRearTrac);
@@ -4129,8 +4162,12 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  const FxScrub=aspeed>.5?-Math.sign(vf)*Math.min(scrub,mg*.45):0;
  // soft ground (grass, sand, mud): speed-squared sinkage drag caps off-road top speed naturally
  const FxSoft=(ginfo.soft&&aspeed>.4)?-Math.sign(vf)*ginfo.soft*vf*vf*(1+car.wheelSlip*.55+car.sinkage*.25):0;
- const FxTotal=FxF+FxR+FxDrag+FxRoll+FxScrub+FxSoft;
- const FyTotal=FyF+FyR;
+ // downhill pull along both axes of the chassis frame (makes hills feel heavy and lets steep banks slide)
+ const sinSlopeF=-slopeF/Math.sqrt(1+slopeF*slopeF),sinSlopeR=-slopeR/Math.sqrt(1+slopeR*slopeR);
+ const FxSlope=VEH.mass*VEH.g*sinSlopeF;
+ const FySlope=VEH.mass*VEH.g*sinSlopeR;
+ const FxTotal=FxF+FxR+FxDrag+FxRoll+FxScrub+FxSoft+FxSlope;
+ const FyTotal=FyF+FyR+FySlope;
  // ---- integrate local velocities in the rotating body frame ----
  vf+=(FxTotal/VEH.mass+car.yawRate*vl)*h;
  vl+=(FyTotal/VEH.mass-car.yawRate*vf)*h;
@@ -4138,7 +4175,8 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  car.aLong+=(FxTotal/VEH.mass-car.aLong)*Math.min(1,h*7);
  car.aLat+=(FyTotal/VEH.mass-car.aLat)*Math.min(1,h*9);
  car.brakeHard=brakeIn>.7&&aspeed>6?1:0;
- if(Math.hypot(vf,vl)<.35&&!driveIn&&brakeIn<.05){vf=0;vl=0;car.yawRate*=.55;}
+ // static friction holds a parked car on gentle grades, brakes/handbrake hold it on steeper ones
+ if(Math.hypot(vf,vl)<.35&&!driveIn&&(brakeIn>.05||handbrake||slopeMag<.07)){vf=0;vl=0;car.yawRate*=.55;}
  vf=clamp(vf,-VEH.maxReverse-.5,VEH.maxSpeed+1.5);
  car.yaw+=car.yawRate*h;
  fx=Math.sin(car.yaw);fz=Math.cos(car.yaw);rx=Math.cos(car.yaw);rz=-Math.sin(car.yaw);
@@ -4378,22 +4416,30 @@ function updateVehicle(dt,time){
  const h=dt/substeps;
  for(let s=0;s<substeps;s++)stepVehicle(h,thr,brk,driftKey,steerIn);
  if(stepImpact>7&&time-lastCrashToast>4500){lastCrashToast=time;showToast('انتبه للطريق!',1500);}
- // vertical placement & terrain attitude
+ // vertical placement & terrain attitude: sample all four tyre contact patches
  const surf=surfaceInfo(car.x,car.z,car.y);
- car.y+=(surf.y-car.y)*Math.min(1,dt*14);
  const fx=Math.sin(car.yaw),fz=Math.cos(car.yaw),rx=Math.cos(car.yaw),rz=-Math.sin(car.yaw);
- const hFL=surfaceInfo(car.x+fx*1.42-rx*.8,car.z+fz*1.42-rz*.8,car.y).y;
- const hFR=surfaceInfo(car.x+fx*1.42+rx*.8,car.z+fz*1.42+rz*.8,car.y).y;
- const hRL=surfaceInfo(car.x-fx*1.40-rx*.8,car.z-fz*1.40-rz*.8,car.y).y;
- const hRR=surfaceInfo(car.x-fx*1.40+rx*.8,car.z-fz*1.40+rz*.8,car.y).y;
- const pitchT=clamp(-Math.atan2((hFL+hFR)/2-(hRL+hRR)/2,2.82),-.11,.11);
- const rollT=clamp(Math.atan2((hFR+hRR)/2-(hFL+hRL)/2,1.6),-.075,.075);
- car.pitch+=(pitchT-car.pitch)*Math.min(1,dt*7.5);
- car.roll+=(rollT-car.roll)*Math.min(1,dt*7.5);
+ const hFL=surfaceInfo(car.x+fx*WHEEL_FRONT_Z-rx*WHEEL_TRACK_HALF,car.z+fz*WHEEL_FRONT_Z-rz*WHEEL_TRACK_HALF,car.y).y;
+ const hFR=surfaceInfo(car.x+fx*WHEEL_FRONT_Z+rx*WHEEL_TRACK_HALF,car.z+fz*WHEEL_FRONT_Z+rz*WHEEL_TRACK_HALF,car.y).y;
+ const hRL=surfaceInfo(car.x+fx*WHEEL_REAR_Z-rx*WHEEL_TRACK_HALF,car.z+fz*WHEEL_REAR_Z-rz*WHEEL_TRACK_HALF,car.y).y;
+ const hRR=surfaceInfo(car.x+fx*WHEEL_REAR_Z+rx*WHEEL_TRACK_HALF,car.z+fz*WHEEL_REAR_Z+rz*WHEEL_TRACK_HALF,car.y).y;
+ const avgH=(hFL+hFR+hRL+hRR)*.25;
+ car.y+=(avgH-car.y)*Math.min(1,dt*16);
+ // terrain gradients along +forward / +right feed gravity, traction loss and the HUD next frame
+ const rawSlopeF=((hFL+hFR)-(hRL+hRR))/(2*2.82);
+ const rawSlopeR=((hFR+hRR)-(hFL+hRL))/(2*(WHEEL_TRACK_HALF*2));
+ const slopeBlend=Math.min(1,dt*15);
+ car.slopeF+=(clamp(rawSlopeF,-1.15,1.15)-car.slopeF)*slopeBlend;
+ car.slopeR+=(clamp(rawSlopeR,-1.15,1.15)-car.slopeR)*slopeBlend;
+ // GTA-style hillside stance: the body tracks the actual slope plane, with enough range for LA's canyons
+ const pitchT=clamp(-Math.atan2((hFL+hFR)*.5-(hRL+hRR)*.5,2.82),-.36,.36);
+ const rollT=clamp(Math.atan2((hFR+hRR)*.5-(hFL+hRL)*.5,WHEEL_TRACK_HALF*2),-.33,.33);
+ car.pitch+=(pitchT-car.pitch)*Math.min(1,dt*12);
+ car.roll+=(rollT-car.roll)*Math.min(1,dt*12);
  // spring-damper body motion: throttle squat, brake dive, cornering roll and surface bounce.
  // Kept tight and sports-car stiff so the body leans without the fenders ever dropping onto the tyres.
- const rollTarget=clamp(car.aLat*.0052,-.048,.048);
- const pitchTarget=clamp(-car.aLong*.0042,-.032,.032);
+ const rollTarget=clamp(car.aLat*.0050,-.044,.044);
+ const pitchTarget=clamp(-car.aLong*.0040,-.028,.028);
  [car.rollDyn,car.rollVel]=springStep(car.rollDyn,car.rollVel,rollTarget,118,18,dt);
  [car.pitchDyn,car.pitchVel]=springStep(car.pitchDyn,car.pitchVel,pitchTarget,108,17,dt);
  // gear-change jolt through the driveline
@@ -4414,21 +4460,25 @@ function updateVehicle(dt,time){
  if(car.absActive&&spd>4){car.bounceVel+=Math.sin(time*54)*dt*1.4*clamp(spd/25,0,1);car.shake=Math.max(car.shake,.055);}
  [car.bounce,car.bounceVel]=springStep(car.bounce,car.bounceVel,0,158,17.5,dt);
  car.bounce=clamp(car.bounce,-.075,.075);
- // per-wheel suspension travel: each corner tracks its own patch of road, clamped inside the wheel wells
+ // per-wheel suspension: the axle plane follows the terrain attitude, then each spring absorbs
+ // the residual crest/dip at its own contact patch (kept inside the wheel arches when compressed)
+ wheelRoot.rotation.x=car.pitch;wheelRoot.rotation.z=car.roll;
  const wheelH=[hFL,hFR,hRL,hRR];
  for(let wi=0;wi<wheels.length;wi++){
   const w=wheels[wi];
-  const target=clamp(wheelH[wi]-car.y,-.055,.022);
-  w.travel+=(target-w.travel)*Math.min(1,dt*13.5);
+  const planeY=w.localX*Math.sin(car.roll)-w.localZ*Math.sin(car.pitch);
+  const target=clamp(wheelH[wi]-car.y-planeY,-.17,.022);
+  w.travel+=(target-w.travel)*Math.min(1,dt*18);
   w.steer.position.y=w.restY+w.travel;
  }
- // contact shadow softens as the body lifts on its springs
+ // contact shadow softens as the body lifts on its springs and lies flat on the slope
  contactShadowMat.opacity=clamp(.7+car.bounce*1.4,.5,.82);
- // apply transforms — body motion is clamped so the arches always clear the wheels
+ contactShadowTilt.rotation.x=car.pitch;contactShadowTilt.rotation.z=car.roll;
+ // apply transforms — dynamic lean stays tight so the arches always clear the tyres
  carRoot.position.set(car.x,car.y,car.z);carRoot.rotation.y=car.yaw;
- tiltGroup.position.y=clamp(car.bounce*.55,-.028,.028);
- tiltGroup.rotation.x=clamp(car.pitch+car.pitchDyn,-.042,.042);
- tiltGroup.rotation.z=clamp(car.roll+car.rollDyn,-.052,.052);
+ tiltGroup.position.y=clamp(car.bounce*.55,-.018,.018);
+ tiltGroup.rotation.x=clamp(car.pitch+car.pitchDyn,-.405,.405);
+ tiltGroup.rotation.z=clamp(car.roll+car.rollDyn,-.372,.372);
  // brake / handbrake lamps brighten with pressure (ABS adds a faint shimmer)
  tailMat.emissiveIntensity=1.35+((car.brake||car.handbrake)?1.75:0)+(car.absActive?.3*Math.abs(Math.sin(time*44)):0);
  // wheels: front roll with road speed, rear roll with drivetrain/wheelspin
@@ -4447,11 +4497,12 @@ function updateVehicle(dt,time){
    smokeAcc-=1;
    const side=rand()<.5?-1:1;
    const wx=car.x-fx*1.34+rx*side*.86+(rand()-.5)*.28,wz=car.z-fz*1.34+rz*side*.86+(rand()-.5)*.28;
+   const wy=side<0?hRL:hRR;
    const g=rand();
    const warm=.72+g*.13,cool=.72+g*.14;
-   spawnParticle(wx,surf.y+.16+rand()*.18,wz,car.vx*-.16+(rand()-.5)*2.2,.35+rand()*1.55,car.vz*-.16+(rand()-.5)*2.2,.42+rand()*.52,.5+rand()*.55,warm,cool,cool+.02,-.12,1.9,1.7,.6,{shape:0,fadeIn:12});
+   spawnParticle(wx,wy+.16+rand()*.18,wz,car.vx*-.16+(rand()-.5)*2.2,.35+rand()*1.55,car.vz*-.16+(rand()-.5)*2.2,.42+rand()*.52,.5+rand()*.55,warm,cool,cool+.02,-.12,1.9,1.7,.6,{shape:0,fadeIn:12});
    // shredded rubber granules sprayed off the sliding tyres (visible behind the smoke)
-   if(rand()<.55)spawnParticle(wx,surf.y+.1,wz,car.vx*.25-fx*(2+rand()*3)+(rand()-.5)*2.2,.9+rand()*1.8,car.vz*.25-fz*(2+rand()*3)+(rand()-.5)*2.2,.06+rand()*.06,.5+rand()*.45,.12,.12,.13,11,.35,0,.95,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*13,bounce:.32,floor:surf.y});
+   if(rand()<.55)spawnParticle(wx,wy+.1,wz,car.vx*.25-fx*(2+rand()*3)+(rand()-.5)*2.2,.9+rand()*1.8,car.vz*.25-fz*(2+rand()*3)+(rand()-.5)*2.2,.06+rand()*.06,.5+rand()*.45,.12,.12,.13,11,.35,0,.95,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*13,bounce:.32,floor:surf.y});
   }
   if((car.driftAmount>.55||driftKey)&&spd>13&&time-lastDriftToast>9000){lastDriftToast=time;showToast('انجراف مثالي!',1500);}
  }else smokeAcc=0;
@@ -4463,27 +4514,28 @@ function updateVehicle(dt,time){
    dustAcc-=1;
    const side=rand()<.5?-1:1;
    const wx=car.x-fx*1.3+rx*side*.86+(rand()-.5)*.5,wz=car.z-fz*1.3+rz*side*.86+(rand()-.5)*.5;
+   const wy=side<0?hRL:hRR;
    const base=dustKind==='sand'?[.86,.78,.6]:dustKind==='grass'?[.7,.66,.47]:dustKind==='water'?[.74,.88,.96]:[.62,.48,.34];
    const jitter=()=>(rand()-.5)*.08;
    const kick=clamp(spd/34,.25,1);
-   spawnParticle(wx,surf.y+.2,wz,car.vx*-.08+(rand()-.5)*1.2-sliding*rx*side*.8,.55+rand()*1.0,car.vz*-.08+(rand()-.5)*1.2-sliding*rz*side*.8,dustKind==='sand'?1.25+rand()*.7:1.0+rand()*.55,.6+rand()*.5,base[0]+jitter(),base[1]+jitter(),base[2]+jitter(),-.1,1.55,2.6,.34,{shape:0,fadeIn:7});
+   spawnParticle(wx,wy+.2,wz,car.vx*-.08+(rand()-.5)*1.2-sliding*rx*side*.8,.55+rand()*1.0,car.vz*-.08+(rand()-.5)*1.2-sliding*rz*side*.8,dustKind==='sand'?1.25+rand()*.7:1.0+rand()*.55,.6+rand()*.5,base[0]+jitter(),base[1]+jitter(),base[2]+jitter(),-.1,1.55,2.6,.34,{shape:0,fadeIn:7});
    const gx=car.vx*(.16+rand()*.2)-fx*(1.2+rand()*2.4)*kick+(rand()-.5)*2.2;
    const gz=car.vz*(.16+rand()*.2)-fz*(1.2+rand()*2.4)*kick+(rand()-.5)*2.2;
    if(dustKind==='sand'){
     // individual sand grains & fine pebbles arcing out from under the tyre, bouncing back onto the beach
     const gn=rand()<.7?2:1;
-    for(let k=0;k<gn;k++)spawnParticle(wx+(rand()-.5)*.35,surf.y+.06,wz+(rand()-.5)*.35,gx+(rand()-.5)*1.8,.9+rand()*2.4,gz+(rand()-.5)*1.8,.035+rand()*.055,.42+rand()*.5,.92+rand()*.06,.82+rand()*.07,.6+rand()*.08,10.5,.35,0,.96,{shape:3,rot:rand()*6.283,spin:(rand()-.5)*9,bounce:.24,floor:surf.y});
-    if(rand()<.22)spawnParticle(wx,surf.y+.08,wz,gx*.8,1.0+rand()*1.8,gz*.8,.075+rand()*.07,.55+rand()*.4,.74+rand()*.08,.64+rand()*.08,.46+rand()*.08,11.5,.35,0,.97,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*10,bounce:.3,floor:surf.y});
+    for(let k=0;k<gn;k++)spawnParticle(wx+(rand()-.5)*.35,wy+.06,wz+(rand()-.5)*.35,gx+(rand()-.5)*1.8,.9+rand()*2.4,gz+(rand()-.5)*1.8,.035+rand()*.055,.42+rand()*.5,.92+rand()*.06,.82+rand()*.07,.6+rand()*.08,10.5,.35,0,.96,{shape:3,rot:rand()*6.283,spin:(rand()-.5)*9,bounce:.24,floor:wy});
+    if(rand()<.22)spawnParticle(wx,wy+.08,wz,gx*.8,1.0+rand()*1.8,gz*.8,.075+rand()*.07,.55+rand()*.4,.74+rand()*.08,.64+rand()*.08,.46+rand()*.08,11.5,.35,0,.97,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*10,bounce:.3,floor:wy});
    }else if(dustKind==='grass'){
     // flung grass clippings & clods on meadow / wet bank
     if(rand()<.65){
-     spawnParticle(wx,surf.y+.1,wz,gx*.7+(rand()-.5)*1.4,1.4+rand()*2.2,gz*.7+(rand()-.5)*1.4,.12+rand()*.11,.5+rand()*.45,.28+rand()*.13,.5+rand()*.17,.13+rand()*.06,7.2,.45,0,.96,{shape:2,rot:rand()*6.283,spin:(rand()-.5)*11,bounce:.18,floor:surf.y});
+     spawnParticle(wx,wy+.1,wz,gx*.7+(rand()-.5)*1.4,1.4+rand()*2.2,gz*.7+(rand()-.5)*1.4,.12+rand()*.11,.5+rand()*.45,.28+rand()*.13,.5+rand()*.17,.13+rand()*.06,7.2,.45,0,.96,{shape:2,rot:rand()*6.283,spin:(rand()-.5)*11,bounce:.18,floor:wy});
     }
-    if(rand()<.2)spawnParticle(wx,surf.y+.08,wz,gx*.8,1.2+rand()*1.8,gz*.8,.08+rand()*.08,.5+rand()*.4,.4+rand()*.08,.31+rand()*.07,.2+rand()*.06,10.5,.35,0,.97,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*10,bounce:.28,floor:surf.y});
+    if(rand()<.2)spawnParticle(wx,wy+.08,wz,gx*.8,1.2+rand()*1.8,gz*.8,.08+rand()*.08,.5+rand()*.4,.4+rand()*.08,.31+rand()*.07,.2+rand()*.06,10.5,.35,0,.97,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*10,bounce:.28,floor:wy});
    }else{
     // dirt / mud / water bank: stones, clods and mud flecks
-    if(rand()<.42)spawnParticle(wx,surf.y+.08,wz,gx*.85,1.1+rand()*2.1,gz*.85,.075+rand()*.085,.5+rand()*.42,dustKind==='water'?.55+rand()*.12:.42+rand()*.1,dustKind==='water'?.66+rand()*.1:.34+rand()*.08,dustKind==='water'?.56+rand()*.1:.24+rand()*.07,11,.4,0,.97,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*11,bounce:.32,floor:surf.y});
-    if(dustKind==='water'&&rand()<.5)spawnParticle(wx,surf.y+.1,wz,gx+(rand()-.5)*1.6,1.4+rand()*2.2,gz+(rand()-.5)*1.6,.06+rand()*.07,.45+rand()*.35,.72+rand()*.1,.86+rand()*.08,.94+rand()*.04,9.8,.4,0,.9,{shape:3,bounce:.3,floor:surf.y});
+    if(rand()<.42)spawnParticle(wx,wy+.08,wz,gx*.85,1.1+rand()*2.1,gz*.85,.075+rand()*.085,.5+rand()*.42,dustKind==='water'?.55+rand()*.12:.42+rand()*.1,dustKind==='water'?.66+rand()*.1:.34+rand()*.08,dustKind==='water'?.56+rand()*.1:.24+rand()*.07,11,.4,0,.97,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*11,bounce:.32,floor:wy});
+    if(dustKind==='water'&&rand()<.5)spawnParticle(wx,wy+.1,wz,gx+(rand()-.5)*1.6,1.4+rand()*2.2,gz+(rand()-.5)*1.6,.06+rand()*.07,.45+rand()*.35,.72+rand()*.1,.86+rand()*.08,.94+rand()*.04,9.8,.4,0,.9,{shape:3,bounce:.3,floor:wy});
    }
   }
  }else dustAcc=0;
@@ -4564,7 +4616,7 @@ function updateHUD(){
  if(gear!==lastGear&&gearEl){lastGear=gear;gearEl.textContent=gear;}
  const surfNow=paused?null:surfaceInfo(car.x,car.z,car.y);
  if(surfNow){
-  const gi=surfaceGrip(surfNow,car.x,car.z),pct=Math.round(gi.mu/1.07*100);
+  const gi=surfaceGrip(surfNow,car.x,car.z),pct=Math.round((car.surfaceGrip||gi.mu)/1.07*100);
   if(car.surfaceLabel!==lastSurfaceShown){
    lastSurfaceShown=car.surfaceLabel;
    if(surfaceNameEl)surfaceNameEl.textContent=car.surfaceLabel;
@@ -4876,6 +4928,6 @@ if(fxPauseBtnEl)fxPauseBtnEl.addEventListener('click',()=>{unlockAudio();setFXEn
 applyMapAtmosphere('island');
 syncNightBtn();
 showToast('استمتع بالطريق، لا يوجد أحد غيرك هنا.',3600);
-window.__game={scene,camera,renderer,postFX,car,cam,carReflection,snapCamera,resetCameraView,carRoot,colliders,ROAD_SAMPLES,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA}),setFXEnabled,isFXEnabled:()=>fxEnabled,setNight,toggleNight,getNight:()=>nightApplied,getNightTarget:()=>nightTarget};
+window.__game={scene,camera,renderer,postFX,car,cam,carReflection,snapCamera,resetCameraView,carRoot,wheels,wheelRoot,tiltGroup,contactShadowTilt,colliders,ROAD_SAMPLES,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA}),setFXEnabled,isFXEnabled:()=>fxEnabled,setNight,toggleNight,getNight:()=>nightApplied,getNightTarget:()=>nightTarget};
 animate();
 if(new URLSearchParams(location.search).get('map')==='la')setTimeout(()=>switchMap('la'),120);
