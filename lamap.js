@@ -311,42 +311,46 @@ export function buildLosAngelesWorld(ctx){
   }
  }
  function makeRoadTexture(kind){
-  return canvasTex(128,256,(g,w,h)=>{
+  // 2x albedo density on desktop keeps lane paint, tar seams and aggregate crisp under the low LA sun.
+  const S=lowSpec?1:2,W=128,H=256;
+  return canvasTex(W*S,H*S,(g)=>{
+   g.save();g.scale(S,S);
    if(kind==='dirt'){
-    noisyBase(g,w,h,'#7a644b',420,22);
-    g.fillStyle='rgba(48,36,24,.34)';g.fillRect(24,0,18,h);g.fillRect(86,0,18,h);
-    g.fillStyle='rgba(214,196,164,.16)';g.fillRect(44,0,38,h);
-    return;
+    noisyBase(g,W,H,'#7a644b',420,22);
+    g.fillStyle='rgba(48,36,24,.34)';g.fillRect(24,0,18,H);g.fillRect(86,0,18,H);
+    g.fillStyle='rgba(214,196,164,.16)';g.fillRect(44,0,38,H);
+    g.restore();return;
    }
-   noisyBase(g,w,h,'#41454a',460,16);
+   noisyBase(g,W,H,'#41454a',460,16);
    // faint tar seams & patches
    const r2=seeded(kind.length*733+17);
-   for(let i=0;i<5;i++){g.fillStyle=`rgba(20,22,24,${.10+r2()*.12})`;g.fillRect(r2()*w,r2()*h,10+r2()*26,2+r2()*5);}
+   for(let i=0;i<5;i++){g.fillStyle=`rgba(20,22,24,${.10+r2()*.12})`;g.fillRect(r2()*W,r2()*H,10+r2()*26,2+r2()*5);}
    const line='rgba(240,238,228,.86)';
    // edge lines
-   g.fillStyle=line;g.fillRect(7,0,3,h);g.fillRect(w-10,0,3,h);
+   g.fillStyle=line;g.fillRect(7,0,3,H);g.fillRect(W-10,0,3,H);
    // double yellow centre line
-   g.fillStyle='rgba(224,188,72,.92)';g.fillRect(w/2-4,0,2.6,h);g.fillRect(w/2+1.6,0,2.6,h);
+   g.fillStyle='rgba(224,188,72,.92)';g.fillRect(W/2-4,0,2.6,H);g.fillRect(W/2+1.6,0,2.6,H);
    g.fillStyle=line;
    if(kind==='freeway'){
     for(const f of [.235,.375,.625,.765]){
-     const x=Math.round(w*f)-1.5;
+     const x=Math.round(W*f)-1.5;
      g.fillStyle=line;g.fillRect(x,10,3,78);g.fillRect(x,166,3,78);
     }
     // solid shoulder edges
-    g.fillRect(17,0,2.4,h);g.fillRect(w-20,0,2.4,h);
+    g.fillRect(17,0,2.4,H);g.fillRect(W-20,0,2.4,H);
    }else if(kind==='highway'){
     for(const f of [.3,.7]){
-     const x=Math.round(w*f)-1.5;
+     const x=Math.round(W*f)-1.5;
      g.fillStyle=line;g.fillRect(x,14,3,74);g.fillRect(x,162,3,74);
     }
    }else if(kind==='street'){
-    g.fillStyle='rgba(224,188,72,.9)';g.fillRect(w/2-1.5,20,3,62);g.fillRect(w/2-1.5,158,3,62);
-    g.fillStyle='rgba(65,69,74,1)';g.fillRect(w/2-4,24,8,56);g.fillRect(w/2-4,162,8,56);
-    g.fillStyle='rgba(224,188,72,.9)';g.fillRect(w/2-1.2,20,2.4,62);g.fillRect(w/2-1.2,158,2.4,62);
+    g.fillStyle='rgba(224,188,72,.9)';g.fillRect(W/2-1.5,20,3,62);g.fillRect(W/2-1.5,158,3,62);
+    g.fillStyle='rgba(65,69,74,1)';g.fillRect(W/2-4,24,8,56);g.fillRect(W/2-4,162,8,56);
+    g.fillStyle='rgba(224,188,72,.9)';g.fillRect(W/2-1.2,20,2.4,62);g.fillRect(W/2-1.2,158,2.4,62);
    }
    // tyre wear bands
-   g.fillStyle='rgba(18,20,22,.16)';g.fillRect(w*.15,0,18,h);g.fillRect(w*.68,0,18,h);
+   g.fillStyle='rgba(18,20,22,.16)';g.fillRect(W*.15,0,18,H);g.fillRect(W*.68,0,18,H);
+   g.restore();
   });
  }
  const TEX={
@@ -1083,14 +1087,22 @@ export function buildLosAngelesWorld(ctx){
   }
  });
 
+ // Boost grazing-angle texture sharpness on desktop; phones keep the lighter 8x filter.
+ const HI_ANISO=Math.min(lowSpec?8:16,MAX_ANISO);
+ for(const t of Object.values(TEX))if(t&&t.isTexture)t.anisotropy=HI_ANISO;
+ for(const t of Object.values(PB))if(t&&t.isTexture)t.anisotropy=HI_ANISO;
  const MAT={};
  MAT.terrain=new THREE.MeshStandardMaterial({vertexColors:true,map:TEX.ground,normalMap:PB.groundN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:PB.groundR,roughness:1,metalness:0,envMapIntensity:.30});
  TEX.ground.repeat.set(1,1);
- const roadMatDef=(map,rN=PB.roadN,roughMap=PB.roadR,env=.42)=>({map,normalMap:rN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:roughMap,vertexColors:true,roughness:1,metalness:.04,envMapIntensity:env,polygonOffset:true,polygonOffsetFactor:-1});
- MAT.freeway=new THREE.MeshStandardMaterial(roadMatDef(TEX.road_freeway,PB.roadN,PB.roadR,.42));
- MAT.highway=new THREE.MeshStandardMaterial(roadMatDef(TEX.road_highway,PB.roadN,PB.roadR,.38));
- MAT.arterial=new THREE.MeshStandardMaterial(roadMatDef(TEX.road_arterial,PB.roadN,PB.roadR,.35));
- MAT.street=new THREE.MeshStandardMaterial(roadMatDef(TEX.road_street,PB.roadN,PB.roadR,.32));
+ const roadMatDef=(map,rN=PB.roadN,roughMap=PB.roadR,env=.42)=>{
+  const common={map,normalMap:rN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:roughMap,vertexColors:true,roughness:1,metalness:.04,envMapIntensity:env,polygonOffset:true,polygonOffsetFactor:-1};
+  // Desktop LA roads get a thin tar clearcoat for crisp low-sun sheen; phones keep the lighter standard BRDF.
+  return lowSpec?new THREE.MeshStandardMaterial(common):new THREE.MeshPhysicalMaterial({...common,clearcoat:.26,clearcoatRoughness:.48});
+ };
+ MAT.freeway=roadMatDef(TEX.road_freeway,PB.roadN,PB.roadR,.42);
+ MAT.highway=roadMatDef(TEX.road_highway,PB.roadN,PB.roadR,.38);
+ MAT.arterial=roadMatDef(TEX.road_arterial,PB.roadN,PB.roadR,.35);
+ MAT.street=roadMatDef(TEX.road_street,PB.roadN,PB.roadR,.32);
  MAT.dirt=new THREE.MeshStandardMaterial({map:TEX.road_dirt,normalMap:PB.dirtN,normalScale:new THREE.Vector2(.8,.8),roughnessMap:PB.dirtR,vertexColors:true,roughness:1,metalness:0,envMapIntensity:.16});
  MAT.dirt.laDirt=true;
  // Material keys are bucket names; road buckets use the same names as MAT above.
@@ -1101,8 +1113,8 @@ export function buildLosAngelesWorld(ctx){
  MAT.glassClear=new THREE.MeshPhysicalMaterial({map:TEX.glassClear,normalMap:PB.glassN,normalScale:new THREE.Vector2(.5,.5),roughnessMap:PB.glassR,roughness:1,metalness:.52,clearcoat:1,clearcoatRoughness:.03,envMapIntensity:3.15,vertexColors:true,transparent:true,opacity:1,depthWrite:false,side:THREE.DoubleSide,emissive:0xffffff,emissiveMap:TEX.glassE,emissiveIntensity:0});
  // invisible shell that only writes to the shadow map, so towers shade their own interiors & the street
  MAT.glassShadow=new THREE.MeshBasicMaterial({colorWrite:false,depthWrite:false});
- // real tower interiors behind the clear glass: matte fit-out + self-lit luminaires
- MAT.interior=new THREE.MeshStandardMaterial({color:0xd6d2ca,vertexColors:true,roughness:.84,metalness:.02,envMapIntensity:.34});
+ // real tower interiors behind the clear glass: concrete PBR fit-out + self-lit luminaires
+ MAT.interior=new THREE.MeshStandardMaterial({map:TEX.concreteC,normalMap:PB.concN,normalScale:new THREE.Vector2(.32,.32),roughnessMap:PB.concR,roughness:1,metalness:.02,vertexColors:true,envMapIntensity:.34});
  MAT.interiorGlow=new THREE.MeshBasicMaterial({vertexColors:true,toneMapped:true});
  MAT.office=new THREE.MeshStandardMaterial({map:TEX.office,normalMap:PB.officeN,normalScale:new THREE.Vector2(.65,.65),roughnessMap:PB.officeR,vertexColors:true,roughness:1,metalness:.08,envMapIntensity:.52,emissive:0xffffff,emissiveMap:TEX.officeE,emissiveIntensity:0});
  MAT.resid=new THREE.MeshStandardMaterial({map:TEX.resid,normalMap:PB.residN,normalScale:new THREE.Vector2(.65,.65),roughnessMap:PB.residR,vertexColors:true,roughness:1,metalness:.03,envMapIntensity:.40,emissive:0xffffff,emissiveMap:TEX.residE,emissiveIntensity:0});
@@ -1145,7 +1157,7 @@ export function buildLosAngelesWorld(ctx){
    g.fillRect(x,y,l,l*2.4);
   }
  });
- MAT.lawn=new THREE.MeshStandardMaterial({map:TEX.lawn,normalMap:PB.folN,normalScale:new THREE.Vector2(.35,.35),roughness:.96,metalness:0,vertexColors:true,envMapIntensity:.24});
+ MAT.lawn=new THREE.MeshStandardMaterial({map:TEX.lawn,normalMap:PB.folN,normalScale:new THREE.Vector2(.35,.35),roughnessMap:PB.folR,roughness:1,metalness:0,vertexColors:true,envMapIntensity:.24});
 
  // ---------- geometry bucket plumbing ----------
  const buckets=new Map();
@@ -1162,7 +1174,7 @@ export function buildLosAngelesWorld(ctx){
  // Tiled PBR buckets get world-space box-projected UVs (in metres) so their
  // normal / roughness / albedo maps keep a consistent texel density on every
  // box, cylinder and sphere instead of stretching one tile across each face.
- const WORLD_UV_TILE={roof:3.2,concrete:2.9,metal:2.1,wood:2.2,solid:2.4,foliage:1.7,lawn:2.7};
+ const WORLD_UV_TILE={roof:3.2,concrete:2.9,interior:3.2,metal:2.1,wood:2.2,solid:2.4,foliage:1.7,lawn:2.7};
  function worldUV(geo,tile){
   const pos=geo.attributes.position,nrm=geo.attributes.normal,uv=geo.attributes.uv;
   for(let i=0;i<pos.count;i++){
@@ -5294,7 +5306,7 @@ export function buildLosAngelesWorld(ctx){
    traffic.lamps=new THREE.InstancedMesh(lampGeo,MAT.glow,traffic.cars.length);
    traffic.body.frustumCulled=false;traffic.lamps.frustumCulled=false;
    traffic.body.instanceMatrix.setUsage(THREE.DynamicDrawUsage);traffic.lamps.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-   traffic.body.castShadow=false;traffic.lamps.castShadow=false;
+   traffic.body.castShadow=!lowSpec;traffic.lamps.castShadow=false;
    traffic.cars.forEach((c,i)=>{traffic.body.setColorAt(i,c.color);});
    if(traffic.body.instanceColor)traffic.body.instanceColor.needsUpdate=true;
    traffic.body.name='la-traffic';traffic.lamps.name='la-traffic-lamps';
@@ -5336,7 +5348,7 @@ export function buildLosAngelesWorld(ctx){
    peds.heads=new THREE.InstancedMesh(pedHeadGeo,pedHeadMat,peds.list.length);
    peds.body.frustumCulled=false;peds.heads.frustumCulled=false;
    peds.body.instanceMatrix.setUsage(THREE.DynamicDrawUsage);peds.heads.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-   peds.body.castShadow=false;peds.heads.castShadow=false;
+   peds.body.castShadow=!lowSpec;peds.heads.castShadow=false;
    peds.list.forEach((p,i)=>{peds.body.setColorAt(i,p.cloth);peds.heads.setColorAt(i,p.skin);});
    if(peds.body.instanceColor)peds.body.instanceColor.needsUpdate=true;
    if(peds.heads.instanceColor)peds.heads.instanceColor.needsUpdate=true;
@@ -5379,7 +5391,7 @@ export function buildLosAngelesWorld(ctx){
   }
  }
 
- const atmosphere={zenith:0x2164c0,mid:0x6ea7e0,horizon:0xe2ebf1,ground:0xb4c4cf,sunCol:0xfff2d2,fog:0xcfdfe9,fogDensity:.00044,exposure:1.05,water:0x1b6482,distortion:2.5};
+ const atmosphere={zenith:0x2164c0,mid:0x6ea7e0,horizon:0xe2ebf1,ground:0xb4c4cf,sunCol:0xfff2d2,fog:0xcfdfe9,fogDensity:.00040,exposure:1.05,water:0x1b6482,distortion:2.5};
 
  // =====================================================================================
  // 12. START POINT, COLLISION FENCES & PUBLIC INTERFACE
