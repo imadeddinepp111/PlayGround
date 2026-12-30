@@ -2776,8 +2776,10 @@ function addCyl(rt,rb,h,seg,mat,x,y,z,rx=0,ry=0,rz=0,open=false){
  if(rz)g.rotateZ(rz);if(rx)g.rotateX(rx);if(ry)g.rotateY(ry);
  g.translate(x,y,z);addPart(g,mat);return g;
 }
+// high-poly detail budget: desktop gets dense tessellation, phones a lighter (but still smooth) mesh
+const CAR_HQ=isMobile?.55:1;
 function addEllipsoid(r,sx,sy,sz,mat,x,y,z){
- const g=new THREE.SphereGeometry(r,18,14);g.scale(sx,sy,sz);g.translate(x,y,z);addPart(g,mat);return g;
+ const g=new THREE.SphereGeometry(r,Math.max(14,Math.round(36*CAR_HQ)),Math.max(10,Math.round(26*CAR_HQ)));g.scale(sx,sy,sz);g.translate(x,y,z);addPart(g,mat);return g;
 }
 const _va=new THREE.Vector3(),_vb=new THREE.Vector3(),_vd=new THREE.Vector3(),_vq=new THREE.Quaternion(),_vm=new THREE.Matrix4(),_vz=new THREE.Vector3(0,0,1);
 function addBeam(a,b,w,t,mat){
@@ -2862,22 +2864,42 @@ const BODY_KEYS=[
  [-2.33, .54, .435, .778]
 ];
 {
- const bodyStations=stationsFromKeys(BODY_KEYS,5);
+ const bodyStations=stationsFromKeys(BODY_KEYS,isMobile?8:15);
  // real wheel-well openings cut out of the shell so steered/compressed wheels never slice through the fenders
  const WHEEL_AXLES=[1.42,-1.40];
  const CUT_R=.43,ARCH_CY=.36;
- loftShell(bodyStations,(z,k,ringN)=>{
+ // High-poly body: the superellipse section is resampled at equal arc length so the flat flanks,
+ // fenders and hood get evenly dense quads (clean arch cut-outs, smooth reflections, no long stretched faces).
+ const bodyRingN=isMobile?80:144;
+ let _bodyZ=null,_bodyRing=null;
+ const bodyRing=(z,k,ringN)=>{
   const w=crSample(BODY_KEYS,z,1),yb=crSample(BODY_KEYS,z,2),yt=crSample(BODY_KEYS,z,3);
-  const th=k/ringN*Math.PI*2,c=Math.cos(th),s=Math.sin(th);
-  const top=s>=0;
-  const n=top?8.5:8.0;
-  const xN=Math.sign(c)*Math.pow(Math.abs(c),2/n),yN=Math.sign(s)*Math.pow(Math.abs(s),2/n);
-  const yc=(yb+yt)/2,hh=(yt-yb)/2;
-  // flat, crowned hood/deck with crisp shoulders and a gentle tumblehome — reads as stamped metal
-  const crown=top?.030*(1-xN*xN)*yN:0;
-  const tumble=top?1-.05*yN:1-.04*Math.pow(-yN,1.4);
-  return [w*xN*tumble,yc+hh*yN+crown];
- },44,carPaint,(x,y,z)=>{
+  if(z!==_bodyZ){
+   const yc=(yb+yt)/2,hh=(yt-yb)/2;
+   const point=(th)=>{
+    const c=Math.cos(th),s=Math.sin(th),top=s>=0,n=top?8.5:8.0;
+    const xN=Math.sign(c)*Math.pow(Math.abs(c),2/n),yN=Math.sign(s)*Math.pow(Math.abs(s),2/n);
+    // flat, crowned hood/deck with crisp shoulders and a gentle tumblehome — reads as stamped metal
+    const crown=top?.030*(1-xN*xN)*yN:0;
+    const tumble=top?1-.05*yN:1-.04*Math.pow(-yN,1.4);
+    return [w*xN*tumble,yc+hh*yN+crown];
+   };
+   const M=Math.max(256,ringN*4),raw=[],cum=[0];
+   for(let i=0;i<=M;i++)raw.push(point(i/M*Math.PI*2));
+   for(let i=1;i<=M;i++)cum[i]=cum[i-1]+Math.hypot(raw[i][0]-raw[i-1][0],raw[i][1]-raw[i-1][1]);
+   const total=cum[M]||1,pts=[];
+   let j=0;
+   for(let kk=0;kk<ringN;kk++){
+    const target=total*kk/ringN;
+    while(j<M-1&&cum[j+1]<target)j++;
+    const seg=(cum[j+1]-cum[j])||1,t=clamp((target-cum[j])/seg,0,1);
+    pts.push([raw[j][0]+(raw[j+1][0]-raw[j][0])*t,raw[j][1]+(raw[j+1][1]-raw[j][1])*t]);
+   }
+   _bodyZ=z;_bodyRing=pts;
+  }
+  return _bodyRing[k];
+ };
+ loftShell(bodyStations,bodyRing,bodyRingN,carPaint,(x,y,z)=>{
   for(const az of WHEEL_AXLES){
    const dz=z-az,dy=y-ARCH_CY;
    if(dz*dz+dy*dy<CUT_R*CUT_R)return true;
@@ -2903,7 +2925,7 @@ const CABIN_KEYS=[
  [-1.72, .72, .70, .908, .885]
 ];
 {
- const cabinStations=stationsFromKeys(CABIN_KEYS,3);
+ const cabinStations=stationsFromKeys(CABIN_KEYS,isMobile?5:9);
  loftShell(cabinStations,(z,k,ringN)=>{
   const wB=crSample(CABIN_KEYS,z,1),wT=crSample(CABIN_KEYS,z,2),yB=crSample(CABIN_KEYS,z,3),yT=crSample(CABIN_KEYS,z,4);
   const th=k/ringN*Math.PI*2,c=Math.cos(th),s=Math.sin(th),n=2.95;
@@ -2911,15 +2933,15 @@ const CABIN_KEYS=[
   const yc=(yB+yT)/2,hh=(yT-yB)/2,y=yc+hh*yN;
   const f=clamp((y-yB)/(yT-yB),0,1),hw=mix(wB,wT,Math.pow(f,.82));
   return [hw*xN,y];
- },26,carGlassMat);
+ },isMobile?44:72,carGlassMat);
  // painted roof panel hugging the canopy crown
- const roofStations=[.29,.14,-.02,-.20,-.38,-.56,-.74,-.88];
+ const roofStations=[];{const rn=isMobile?22:52;for(let i=0;i<=rn;i++)roofStations.push(mix(.29,-.88,i/rn));}
  loftShell(roofStations,(z,k,ringN)=>{
   const w=crSample(CABIN_KEYS,z,2)+.028,yT=crSample(CABIN_KEYS,z,4);
   const th=k/ringN*Math.PI*2,c=Math.cos(th),s=Math.sin(th),n=3.0;
   const xN=Math.sign(c)*Math.pow(Math.abs(c),2/n),yN=Math.sign(s)*Math.pow(Math.abs(s),2/n);
   return [w*xN,(yT-.026)+.034*yN];
- },22,carPaint);
+ },isMobile?36:64,carPaint);
  // shark-fin antenna on the rear of the roof
  addEllipsoid(1,.026,.055,.105,carPaint,0,1.36,-.74);
  // point on the canopy skin at station z (yN = normalised height) pushed slightly outward
@@ -2955,15 +2977,15 @@ const CABIN_KEYS=[
 // ---- wheel arches: sculpted painted lips, dark liners & inner wells ----
 for(const sx of [-1,1])for(const az of [1.42,-1.40]){
  // painted arch lip closing the cut-out edge cleanly
- const flare=new THREE.TorusGeometry(.445,.028,10,36,Math.PI);
+ const flare=new THREE.TorusGeometry(.445,.028,isMobile?10:16,isMobile?40:72,Math.PI);
  flare.rotateY(Math.PI/2);
  flare.scale(1,1,1.03);
  flare.translate(sx*.935,.36,az);addPart(flare,carPaint);
  // dark well liner + inner backing wall so you never see through the body
- const liner=new THREE.CylinderGeometry(.432,.432,.37,30,1,true);
+ const liner=new THREE.CylinderGeometry(.432,.432,.37,isMobile?36:56,1,true);
  liner.rotateZ(Math.PI/2);
  liner.translate(sx*.785,.36,az);addPart(liner,archLinerMat);
- const back=new THREE.CylinderGeometry(.431,.431,.02,30,1,false);
+ const back=new THREE.CylinderGeometry(.431,.431,.02,isMobile?36:56,1,false);
  back.rotateZ(Math.PI/2);
  back.translate(sx*.595,.36,az);addPart(back,archLinerMat);
 }
@@ -3025,9 +3047,9 @@ for(const sx of [-1,1]){
 }
 // fuel filler flap on the rear right quarter
 {
- const ring=new THREE.TorusGeometry(.082,.005,6,22);
+ const ring=new THREE.TorusGeometry(.082,.005,isMobile?6:10,isMobile?24:44);
  ring.rotateY(Math.PI/2);ring.translate(.951,.69,-1.16);addPart(ring,carTrimMat);
- addCyl(.082,.082,.004,22,carPaint,.949,.69,-1.16,0,0,Math.PI/2);
+ addCyl(.082,.082,.004,isMobile?24:44,carPaint,.949,.69,-1.16,0,0,Math.PI/2);
 }
 
 // ---- rear fascia: wrap-around LED lamps, ducktail lip, diffuser & quad tips ----
@@ -3037,8 +3059,8 @@ for(const sx of [-1,1]){
  for(const fx of [-.48,-.16,.16,.48])addBox(.032,.19,.27,carTrimMat,fx,.325,-2.205);
  // exhaust tips (outer chrome shell with dark recessed bore)
  for(const ex of [-.53,-.40,.40,.53]){
-  addCyl(.047,.052,.16,16,carChromeMat,ex,.362,-2.25,Math.PI/2,0,0,true);
-  addCyl(.04,.04,.135,14,carTrimMat,ex,.362,-2.225,Math.PI/2,0,0,false);
+  addCyl(.047,.052,.16,isMobile?20:32,carChromeMat,ex,.362,-2.25,Math.PI/2,0,0,true);
+  addCyl(.04,.04,.135,isMobile?18:28,carTrimMat,ex,.362,-2.225,Math.PI/2,0,0,false);
  }
  // taillight bar + main lamps + corner wraps
  addBox(1.28,.085,.045,carTrimMat,0,.792,-2.30);
@@ -3076,8 +3098,8 @@ for(const [mat,geos] of carParts){
 // planted tyres, while each corner follows its own patch of terrain for proper suspension travel.
 const wheelRoot=new THREE.Group();carRoot.add(wheelRoot);
 const WHEEL_R=.358;
-const tireProfile=[[.256,-.132],[.298,-.131],[.332,-.114],[.351,-.074],[.358,-.024],[.358,.024],[.351,.074],[.332,.114],[.298,.131],[.256,.132]].map(([r,y])=>new THREE.Vector2(r,y));
-const tireGeoBase=new THREE.LatheGeometry(tireProfile,32);tireGeoBase.rotateZ(Math.PI/2);
+const tireProfile=[[.252,-.132],[.286,-.131],[.314,-.122],[.336,-.103],[.350,-.076],[.357,-.046],[.358,-.016],[.358,.016],[.357,.046],[.350,.076],[.336,.103],[.314,.122],[.286,.131],[.252,.132]].map(([r,y])=>new THREE.Vector2(r,y));
+const tireGeoBase=new THREE.LatheGeometry(tireProfile,isMobile?48:72);tireGeoBase.rotateZ(Math.PI/2);
 const wheels=[];
 for(const [sx,wz,front] of [[-1,1.42,true],[1,1.42,true],[-1,-1.40,false],[1,-1.40,false]]){
  const wx=sx*.84;
@@ -3088,10 +3110,10 @@ for(const [sx,wz,front] of [[-1,1.42,true],[1,1.42,true],[-1,-1.40,false],[1,-1.
  put(tireGeoBase.clone(),tireMat);
  const outer=sx*.130;
  // wheel barrel + dark inner backing
- {const g=new THREE.CylinderGeometry(.262,.262,.225,28,1,true);g.rotateZ(Math.PI/2);put(g,rimDarkMat);}
- {const g=new THREE.CylinderGeometry(.257,.257,.03,24,1,false);g.rotateZ(Math.PI/2);g.translate(outer-sx*.16,0,0);put(g,rimDarkMat);}
+ {const g=new THREE.CylinderGeometry(.262,.262,.225,isMobile?36:56,1,true);g.rotateZ(Math.PI/2);put(g,rimDarkMat);}
+ {const g=new THREE.CylinderGeometry(.257,.257,.03,isMobile?32:48,1,false);g.rotateZ(Math.PI/2);g.translate(outer-sx*.16,0,0);put(g,rimDarkMat);}
  // machined rim lip
- {const g=new THREE.TorusGeometry(.262,.013,10,34);g.rotateY(Math.PI/2);g.translate(outer-sx*.004,0,0);put(g,rimMat);}
+ {const g=new THREE.TorusGeometry(.262,.013,isMobile?10:16,isMobile?40:72);g.rotateY(Math.PI/2);g.translate(outer-sx*.004,0,0);put(g,rimMat);}
  // ten spokes (five twin pairs) sitting flush with the rim face
  for(let i=0;i<5;i++)for(const off of [-.105,.105]){
   const a=i/5*Math.PI*2+off+Math.PI/2;
@@ -3100,14 +3122,14 @@ for(const [sx,wz,front] of [[-1,1.42,true],[1,1.42,true],[-1,-1.40,false],[1,-1.
   put(g,rimMat);
  }
  // hub, centre cap & lug nuts
- {const g=new THREE.CylinderGeometry(.07,.078,.06,20);g.rotateZ(Math.PI/2);g.translate(outer-sx*.016,0,0);put(g,rimMat);}
- {const g=new THREE.CylinderGeometry(.034,.034,.016,18);g.rotateZ(Math.PI/2);g.translate(outer-sx*.002,0,0);put(g,rimDarkMat);}
+ {const g=new THREE.CylinderGeometry(.07,.078,.06,isMobile?28:44);g.rotateZ(Math.PI/2);g.translate(outer-sx*.016,0,0);put(g,rimMat);}
+ {const g=new THREE.CylinderGeometry(.034,.034,.016,isMobile?22:36);g.rotateZ(Math.PI/2);g.translate(outer-sx*.002,0,0);put(g,rimDarkMat);}
  for(let i=0;i<5;i++){
   const a=i/5*Math.PI*2,lx=outer-sx*.004,ly=Math.cos(a)*.052,lz=Math.sin(a)*.052;
-  const g=new THREE.CylinderGeometry(.011,.011,.02,8);g.rotateZ(Math.PI/2);g.translate(lx,ly,lz);put(g,carChromeMat);
+  const g=new THREE.CylinderGeometry(.011,.011,.02,isMobile?10:14);g.rotateZ(Math.PI/2);g.translate(lx,ly,lz);put(g,carChromeMat);
  }
  // brake disc + painted caliper visible between the spokes
- {const g=new THREE.CylinderGeometry(.205,.205,.026,28);g.rotateZ(Math.PI/2);g.translate(outer-sx*.072,0,0);put(g,brakeMat);}
+ {const g=new THREE.CylinderGeometry(.205,.205,.026,isMobile?36:56);g.rotateZ(Math.PI/2);g.translate(outer-sx*.072,0,0);put(g,brakeMat);}
  {const g=new THREE.BoxGeometry(.05,.17,.088);g.translate(0,.122,0);g.rotateX(2.25);g.translate(outer-sx*.072,0,0);put(g,caliperMat);}
  for(const [mat,geos] of buckets){
   const merged=geos.length===1?geos[0]:mergeGeometries(geos,false);
