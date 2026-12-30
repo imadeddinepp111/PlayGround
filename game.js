@@ -13,7 +13,8 @@ const renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'h
 renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));
 renderer.setSize(innerWidth,innerHeight);
 renderer.shadowMap.enabled=true;
-renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+// Desktop uses radius-driven 17-tap PCF for wide penumbras; phones keep the cheaper fixed PCF-soft kernel.
+renderer.shadowMap.type=isMobile?THREE.PCFSoftShadowMap:THREE.PCFShadowMap;
 renderer.outputColorSpace=THREE.SRGBColorSpace;
 renderer.toneMapping=THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure=1.08;
@@ -90,9 +91,11 @@ const sunLight=new THREE.DirectionalLight(0xfff0d6,3.15);sunLight.castShadow=tru
 const shadowRes=isMobile?1024:2048;
 sunLight.shadow.mapSize.set(shadowRes,shadowRes);
 {
- // Tight frustum that rides with the car → ~4x finer shadow texels for crisp building, tree and car shadows.
+ // Tight frustum that rides with the car → ~4x finer shadow texels for crisp contact and soft far penumbras.
  const sc=sunLight.shadow.camera;sc.left=-88;sc.right=88;sc.top=88;sc.bottom=-88;sc.near=20;sc.far=1000;sc.updateProjectionMatrix();
- sunLight.shadow.bias=-.00018;sunLight.shadow.normalBias=.032;sunLight.shadow.radius=2.0;
+ sunLight.shadow.bias=-.00022;sunLight.shadow.normalBias=.036;
+ // PCFShadowMap honours shadow.radius: ~36 cm penumbra on desktop; the phone kernel stays tight and cheap.
+ sunLight.shadow.radius=isMobile?2.0:4.2;
 }
 scene.add(sunLight,sunLight.target);
 const SUN_OFFSET=SUN_DIR.clone().multiplyScalar(430);
@@ -171,6 +174,52 @@ function canvasTex(w,h,draw,srgb=true){
 function tileUV(geo,ux,uy){
  const uv=geo.attributes.uv;for(let i=0;i<uv.count;i++)uv.setXY(i,uv.getX(i)*ux,uv.getY(i)*uy);uv.needsUpdate=true;return geo;
 }
+// Tileable value-noise helpers for procedural PBR detail maps (albedo relief, roughness & micro-normals).
+function tileHash(ix,iy,per,seed){ix=((ix%per)+per)%per;iy=((iy%per)+per)%per;const v=Math.sin((ix*127.1+iy*311.7+seed*17.13)*43758.5453);return v-Math.floor(v);}
+function tileNoise(u,v,freq,seed){
+ const x=u*freq,y=v*freq,xi=Math.floor(x),yi=Math.floor(y),xf=x-xi,yf=y-yi;
+ const sx=xf*xf*(3-2*xf),sy=yf*yf*(3-2*yf);
+ const a=tileHash(xi,yi,freq,seed),b=tileHash(xi+1,yi,freq,seed),c=tileHash(xi,yi+1,freq,seed),d=tileHash(xi+1,yi+1,freq,seed);
+ return a+(b-a)*sx+(c-a)*sy+(a-b-c+d)*sx*sy;
+}
+function tileFbm(u,v,freq,seed,oct=4){let s=0,a=.5,f=freq;for(let i=0;i<oct;i++){s+=a*tileNoise(u,v,f,seed+i*3.7);a*=.5;f*=2;}return s;}
+// Converts a periodic height function to a tangent-space normal map via central differences.
+function normalTexFromHeight(w,h,heightFn,strength=2){
+ const hgt=new Float32Array(w*h);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++)hgt[y*w+x]=heightFn(x,y,w,h);
+ const c=document.createElement('canvas');c.width=w;c.height=h;const ctx=c.getContext('2d'),img=ctx.createImageData(w,h);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const xm=(x+w-1)%w,xp=(x+1)%w,ym=(y+h-1)%h,yp=(y+1)%h;
+  const dx=(hgt[y*w+xp]-hgt[y*w+xm])*strength,dy=(hgt[yp*w+x]-hgt[ym*w+x])*strength;
+  let nx=-dx,ny=dy,nz=1;const l=Math.hypot(nx,ny,nz);nx/=l;ny/=l;nz/=l;
+  const i=(y*w+x)*4;img.data[i]=(nx*.5+.5)*255;img.data[i+1]=(ny*.5+.5)*255;img.data[i+2]=(nz*.5+.5)*255;img.data[i+3]=255;
+ }
+ ctx.putImageData(img,0,0);
+ const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.NoColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=Math.min(8,MAX_ANISO);return t;
+}
+// Builds a non-colour roughness map from a 0..1 value function.
+function roughTexFromFn(w,h,valFn){
+ const c=document.createElement('canvas');c.width=w;c.height=h;const ctx=c.getContext('2d'),img=ctx.createImageData(w,h);
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const v=Math.round(Math.max(0,Math.min(1,valFn(x,y,w,h)))*255),i=(y*w+x)*4;
+  img.data[i]=img.data[i+1]=img.data[i+2]=v;img.data[i+3]=255;
+ }
+ ctx.putImageData(img,0,0);
+ const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.NoColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=Math.min(8,MAX_ANISO);return t;
+}
+// Seamless aggregate/asphalt grain written straight into an ImageData base layer.
+function paintAggregateBase(ctx,w,h,rgb,amp,seed){
+ const img=ctx.createImageData(w,h),d=img.data;
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const u=x/w,v=y/h;
+  const coarse=tileFbm(u,v,7,seed,3)-.5;
+  const grain=tileNoise(u,v,Math.max(24,Math.round(w*.22)),seed+5.3)-.5;
+  const speck=tileHash(x,y,Math.max(w,h),seed+9.1)-.5;
+  const tone=coarse*amp*.9+grain*amp*.7+speck*amp*.55;
+  const i=(y*w+x)*4;d[i]=clamp(rgb[0]+tone,0,255);d[i+1]=clamp(rgb[1]+tone,0,255);d[i+2]=clamp(rgb[2]+tone,0,255);d[i+3]=255;
+ }
+ ctx.putImageData(img,0,0);
+}
 
 // ===== Island, river & terrain =====
 const islandRx=560,islandRz=480,seaLevel=-1.15;
@@ -232,34 +281,66 @@ function islandGroundHeight(x,z){
 }
 function groundHeight(x,z){return activeMapId==='la'&&LA?LA.groundHeight(x,z):islandGroundHeight(x,z);}
 
-// Procedural ground detail: fine grass-blade speckle (multiplies vertex colours and adds micro-bump).
+// Procedural ground detail: tileable meadow/soil albedo plus matching normal & roughness maps.
+// Multi-scale tonal mottling, thousands of fine blade strokes, dry stalks, pebbles and wildflower specks
+// keep the terrain from reading as a flat vertex-coloured mesh up close while still tiling invisibly.
 function makeGroundDetailTexture(){
- const S=256,rng=seeded(9917);
+ const S=isMobile?256:512,rng=seeded(9917),ctxScale=S/256;
  return canvasTex(S,S,(ctx)=>{
-  ctx.fillStyle='rgb(150,158,140)';ctx.fillRect(0,0,S,S);
+  const img=ctx.createImageData(S,S),d=img.data;
+  for(let y=0;y<S;y++)for(let x=0;x<S;x++){
+   const u=x/S,v=y/S;
+   const low=tileFbm(u,v,4,9917,4)-.5,mid=tileFbm(u,v,13,4421,3)-.5,fine=tileNoise(u,v,96,7717)-.5;
+   const tone=low*.36+mid*.22+fine*.10;
+   const soil=clamp((tileFbm(u,v,3,1201,3)-.46)*3.0,0,1);
+   const i=(y*S+x)*4;
+   d[i]=clamp(151+tone*126+soil*17,0,255);
+   d[i+1]=clamp(158+tone*120+soil*6,0,255);
+   d[i+2]=clamp(138+tone*104-soil*11,0,255);
+   d[i+3]=255;
+  }
+  ctx.putImageData(img,0,0);
+  ctx.save();ctx.scale(ctxScale,ctxScale);
   // soft tonal patches (small scale so tiling stays invisible)
-  for(let i=0;i<70;i++){
-   const x=rng()*S,y=rng()*S,r=8+rng()*24;
+  for(let i=0;i<80;i++){
+   const x=rng()*256,y=rng()*256,r=7+rng()*23;
    const gr=ctx.createRadialGradient(x,y,0,x,y,r);
    const dark=rng()<.5;
-   gr.addColorStop(0,dark?'rgba(88,100,76,.22)':'rgba(206,214,178,.20)');gr.addColorStop(1,'rgba(0,0,0,0)');
+   gr.addColorStop(0,dark?'rgba(78,92,68,.22)':'rgba(214,220,180,.20)');gr.addColorStop(1,'rgba(0,0,0,0)');
    ctx.fillStyle=gr;ctx.fillRect(x-r,y-r,r*2,r*2);
   }
-  // thousands of tiny grass strokes / speckles
-  for(let i=0;i<9000;i++){
-   const x=rng()*S,y=rng()*S,len=1.2+rng()*4.2,ang=(rng()-.5)*1.2;
-   const v=Math.floor(92+rng()*148);
-   ctx.strokeStyle=`rgba(${Math.floor(v*.86)},${v},${Math.floor(v*.7)},${.16+rng()*.32})`;
-   ctx.lineWidth=.6+rng()*.9;
-   ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+Math.sin(ang)*len*.5,y-len);ctx.stroke();
+  // mossy / bare-earth micro patches
+  for(let i=0;i<110;i++){
+   const x=rng()*256,y=rng()*256,r=2+rng()*5;
+   ctx.fillStyle=rng()<.5?`rgba(102,114,74,${.10+rng()*.12})`:`rgba(176,162,124,${.08+rng()*.10})`;
+   ctx.beginPath();ctx.ellipse(x,y,r,r*(.5+rng()*.6),rng()*3.1,0,Math.PI*2);ctx.fill();
   }
-  for(let i=0;i<1400;i++){
-   const x=rng()*S,y=rng()*S,v=Math.floor(110+rng()*130);
-   ctx.fillStyle=`rgba(${Math.floor(v*.9)},${v},${Math.floor(v*.72)},${.2+rng()*.3})`;
-   ctx.fillRect(x,y,1,1+rng()*2);
+  // thousands of tiny grass-blade strokes with occasional sun-bleached tips
+  for(let i=0;i<9800;i++){
+   const x=rng()*256,y=rng()*256,len=1.1+rng()*4.4,ang=(rng()-.5)*1.25;
+   const v=Math.floor(88+rng()*152),dry=rng()<.10;
+   ctx.strokeStyle=dry?`rgba(${v+18},${v+6},${Math.floor(v*.66)},${.16+rng()*.26})`:`rgba(${Math.floor(v*.84)},${v},${Math.floor(v*.68)},${.15+rng()*.32})`;
+   ctx.lineWidth=.55+rng()*.95;
+   ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x+Math.sin(ang)*len*.55,y-len);ctx.stroke();
   }
+  // seed heads, clover dots & tiny pebbles for crisp near-ground detail
+  for(let i=0;i<1500;i++){
+   const x=rng()*256,y=rng()*256,v=Math.floor(106+rng()*138),r=rng();
+   if(r<.72){ctx.fillStyle=`rgba(${Math.floor(v*.9)},${v},${Math.floor(v*.7)},${.2+rng()*.32})`;ctx.fillRect(x,y,1,1+rng()*2.2);}
+   else if(r<.88){ctx.fillStyle=`rgba(${Math.floor(v+18)},${Math.floor(v+10)},${Math.floor(v*.58)},.34)`;ctx.beginPath();ctx.arc(x,y,.7+rng()*.8,0,6.283);ctx.fill();}
+   else{const p=Math.floor(132+rng()*64);ctx.fillStyle=`rgba(${p+8},${p+2},${p-10},.42)`;ctx.beginPath();ctx.ellipse(x,y,1.2+rng()*1.8,1+rng()*1.2,rng()*3,0,6.283);ctx.fill();}
+  }
+  ctx.restore();
  });
 }
+const groundNormalTex=normalTexFromHeight(isMobile?128:256,isMobile?128:256,(x,y,w,h)=>{
+ const u=(x+.5)/w,v=(y+.5)/h;
+ return tileFbm(u,v,11,331,4)*.6+tileFbm(u,v,34,557,3)*.3+tileNoise(u,v,92,991)*.16;
+},2.35);
+const groundRoughTex=roughTexFromFn(isMobile?128:256,isMobile?128:256,(x,y,w,h)=>{
+ const u=(x+.5)/w,v=(y+.5)/h;
+ return .88+(tileFbm(u,v,9,271,3)-.5)*.17+(tileNoise(u,v,64,733)-.5)*.06;
+});
 
 // Procedural tiling water normals used by both the ocean Water and the flowing river shader.
 function makeWaterNormalTexture(){
@@ -291,6 +372,7 @@ function islandBeachAmount(x,z,h){
 }
 function beachAmount(x,z,h){return activeMapId==='la'&&LA?LA.beachAmount(x,z,h):islandBeachAmount(x,z,h);}
 const groundDetailTex=makeGroundDetailTexture();groundDetailTex.repeat.set(240,206);
+groundNormalTex.repeat.set(240,206);groundRoughTex.repeat.set(240,206);
 const terrainGeo=new THREE.PlaneGeometry(islandRx*2.15,islandRz*2.15,260,230);terrainGeo.rotateX(-Math.PI/2);
 {
  const pos=terrainGeo.attributes.position,col=new Float32Array(pos.count*3);
@@ -328,7 +410,7 @@ const terrainGeo=new THREE.PlaneGeometry(islandRx*2.15,islandRz*2.15,260,230);te
  terrainGeo.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
  terrainGeo.computeVertexNormals();
 }
-const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,map:groundDetailTex,bumpMap:groundDetailTex,bumpScale:.12,roughness:.95,metalness:0,vertexColors:true});
+const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,map:groundDetailTex,normalMap:groundNormalTex,normalScale:new THREE.Vector2(.72,.72),roughnessMap:groundRoughTex,roughness:1,metalness:0,vertexColors:true});
 terrainMat.envMapIntensity=.3;
 const islandRoot=new THREE.Group();islandRoot.name='island-world';scene.add(islandRoot);
 const terrain=new THREE.Mesh(terrainGeo,terrainMat);terrain.receiveShadow=true;terrain.name='island terrain';islandRoot.add(terrain);
@@ -513,20 +595,39 @@ function surfaceInfo(x,z,refY){return activeMapId==='la'&&LA?LA.surfaceInfo(x,z,
 
 function makeRoadTexture(){
  const t=canvasTex(256,512,(g,w,h)=>{
-  g.fillStyle='#3c4043';g.fillRect(0,0,w,h);
+  paintAggregateBase(g,w,h,[60,64,67],15,4471);
   const rng=seeded(4471);
-  for(let i=0;i<9000;i++){const x=rng()*w,y=rng()*h,s=rng()*1.9+.3;const v=Math.floor(44+rng()*58);g.fillStyle=`rgba(${v},${v+2},${v+3},${(.1+rng()*.24).toFixed(2)})`;g.fillRect(x,y,s,s);}
   for(const cx of [w*.27,w*.73]){const gr=g.createLinearGradient(cx-28,0,cx+28,0);gr.addColorStop(0,'rgba(18,20,22,0)');gr.addColorStop(.5,'rgba(18,20,22,.22)');gr.addColorStop(1,'rgba(18,20,22,0)');g.fillStyle=gr;g.fillRect(cx-28,0,56,h);}
   g.strokeStyle='rgba(22,24,25,.4)';g.lineWidth=1;
   for(let i=0;i<8;i++){g.beginPath();let x=rng()*w,y=rng()*h;g.moveTo(x,y);for(let k=0;k<5;k++){x+=(rng()-.5)*28;y+=rng()*22;g.lineTo(x,y);}g.stroke();}
   g.fillStyle='rgba(224,220,204,.86)';g.fillRect(w*.05,0,w*.028,h);g.fillRect(w*.922,0,w*.028,h);
   g.fillStyle='rgba(235,224,190,.92)';
   g.fillRect(w*.486,26,w*.028,112);g.fillRect(w*.486,282,w*.028,112);
+  // subtle wear across painted lines so they feel inlaid rather than flat decals
+  const wr=seeded(8123);
+  for(let i=0;i<260;i++){const x=wr()*w,y=wr()*h;if(x<w*.09||x>w*.91||(x>w*.47&&x<w*.53)){g.fillStyle=`rgba(58,62,65,${.18+wr()*.36})`;g.fillRect(x,y,1+wr()*2.2,1+wr()*3.4);}}
  });
  t.wrapS=THREE.ClampToEdgeWrapping;t.anisotropy=Math.min(16,MAX_ANISO);
  return t;
 }
-const roadMat=new THREE.MeshStandardMaterial({map:makeRoadTexture(),roughness:.86,metalness:.05,envMapIntensity:.4});
+// Shared asphalt micro-relief & roughness for the coastal road and island grid streets.
+const islandAsphaltN=normalTexFromHeight(isMobile?64:128,isMobile?64:128,(x,y,w,h)=>{
+ const u=(x+.5)/w,v=(y+.5)/h;
+ const agg=tileNoise(u,v,42,1.7);
+ const bump=tileFbm(u,v,5,4.2,3);
+ const crack=Math.abs(tileFbm(u,v,4,8.9,2)-.5)<.014?-.9:0;
+ return agg*.30+bump*.52+crack;
+},2.3);
+islandAsphaltN.wrapS=THREE.ClampToEdgeWrapping;islandAsphaltN.anisotropy=Math.min(16,MAX_ANISO);
+const islandAsphaltR=roughTexFromFn(isMobile?64:128,isMobile?64:128,(x,y,w,h)=>{
+ const u=(x+.5)/w,v=(y+.5)/h;
+ const n=tileFbm(u,v,9,2.3,3),patch=tileNoise(u,v,3,6.1);
+ // wheel tracks are polished slightly smoother than the grainy paved shoulders
+ const track=Math.min(Math.abs(u-.27),Math.abs(u-.73));
+ return .83+(n-.5)*.15-(patch>.64?.07:0)-(track<.075?.07:0);
+});
+islandAsphaltR.wrapS=THREE.ClampToEdgeWrapping;
+const roadMat=new THREE.MeshStandardMaterial({map:makeRoadTexture(),normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:islandAsphaltR,roughness:1,metalness:.04,envMapIntensity:.42});
 {
  const pos=[],uv=[],idx=[];let acc=0;const hw=roadWidth/2;
  for(let i=0;i<=ROAD_N;i++){
@@ -787,9 +888,8 @@ function addPalm(x,z,opts={}){
 // ===== City ground textures =====
 function makeStreetTexture(){
  const t=canvasTex(256,256,(g,w,h)=>{
-  g.fillStyle='#3a3e41';g.fillRect(0,0,w,h);
+  paintAggregateBase(g,w,h,[58,62,65],14,7719);
   const rng=seeded(7719);
-  for(let i=0;i<5200;i++){const x=rng()*w,y=rng()*h,s=.4+rng()*1.7;const v=Math.floor(46+rng()*56);g.fillStyle=`rgba(${v},${v+2},${v+3},${.08+rng()*.2})`;g.fillRect(x,y,s,s);}
   // wheel-track polish (slightly darker, smoother bands in each lane)
   for(const cx of [w*.14,w*.38,w*.62,w*.86]){
    const gr=g.createLinearGradient(cx-16,0,cx+16,0);gr.addColorStop(0,'rgba(15,18,20,0)');gr.addColorStop(.5,'rgba(15,18,20,.2)');gr.addColorStop(1,'rgba(15,18,20,0)');g.fillStyle=gr;g.fillRect(cx-16,0,32,h);
@@ -807,15 +907,16 @@ function makeStreetTexture(){
   g.fillRect(w*.718,0,w*.02,h*.19);g.fillRect(w*.718,h*.5,w*.02,h*.19);
   // worn speckles over paint
   for(let i=0;i<700;i++){const x=rng()*w,y=rng()*h;g.fillStyle=`rgba(52,56,60,${.25+rng()*.4})`;g.fillRect(x,y,1.2+rng()*2.4,1.2+rng()*4);}
+  // a couple of faded repair patches & oil stains break up the lane repetition
+  for(let i=0;i<5;i++){const x=rng()*w,y=rng()*h,pw=18+rng()*42,ph=10+rng()*30;g.fillStyle=`rgba(40,43,46,${.12+rng()*.14})`;g.fillRect(x,y,pw,ph);}
  });
  t.wrapS=THREE.ClampToEdgeWrapping;t.wrapT=THREE.RepeatWrapping;t.anisotropy=Math.min(16,MAX_ANISO);
  return t;
 }
 function makeIntersectionTexture(){
  return canvasTex(256,256,(g,w,h)=>{
-  g.fillStyle='#3a3e41';g.fillRect(0,0,w,h);
+  paintAggregateBase(g,w,h,[58,62,65],14,9931);
   const rng=seeded(9931);
-  for(let i=0;i<4200;i++){const x=rng()*w,y=rng()*h,s=.4+rng()*1.8;const v=Math.floor(46+rng()*56);g.fillStyle=`rgba(${v},${v+2},${v+3},${.08+rng()*.2})`;g.fillRect(x,y,s,s);}
   g.fillStyle='rgba(230,228,216,.84)';
   for(let x=22;x<w-24;x+=21){g.fillRect(x,9,11,29);g.fillRect(x,h-38,11,29);}
   for(let y=22;y<h-24;y+=21){g.fillRect(9,y,29,11);g.fillRect(w-38,y,29,11);}
@@ -826,39 +927,67 @@ function makeIntersectionTexture(){
 }
 function makeSimpleAsphalt(){
  return canvasTex(128,128,(g,w,h)=>{
-  g.fillStyle='#3a3e41';g.fillRect(0,0,w,h);
-  const rng=seeded(3371);
-  for(let i=0;i<1700;i++){const x=rng()*w,y=rng()*h,s=.4+rng()*1.5;const v=Math.floor(48+rng()*50);g.fillStyle=`rgba(${v},${v+2},${v+3},${.1+rng()*.2})`;g.fillRect(x,y,s,s);}
+  paintAggregateBase(g,w,h,[58,62,65],13,3371);
  });
 }
 function makeSidewalkTexture(){
- return canvasTex(256,256,(g,w,h)=>{
+ return canvasTex(isMobile?128:256,isMobile?128:256,(g,w,h)=>{
+  const S=w/256;
   g.fillStyle='#cfc7b5';g.fillRect(0,0,w,h);
   const rng=seeded(6011);
-  for(let i=0;i<5200;i++){const x=rng()*w,y=rng()*h,s=.5+rng()*1.8;const v=Math.floor(158+rng()*68);g.fillStyle=`rgba(${v},${v-5},${v-18},${.12+rng()*.22})`;g.fillRect(x,y,s,s);}
-  for(let i=0;i<9;i++){const x=rng()*w,y=rng()*h,r=10+rng()*42;const gr=g.createRadialGradient(x,y,0,x,y,r);gr.addColorStop(0,'rgba(110,100,82,.12)');gr.addColorStop(1,'rgba(110,100,82,0)');g.fillStyle=gr;g.fillRect(x-r,y-r,r*2,r*2);}
-  g.strokeStyle='rgba(128,118,100,.62)';g.lineWidth=2.4;
-  for(let k=0;k<=4;k++){const p=k*64;g.beginPath();g.moveTo(p,0);g.lineTo(p,h);g.stroke();g.beginPath();g.moveTo(0,p);g.lineTo(w,p);g.stroke();}
-  g.strokeStyle='rgba(255,250,238,.4)';g.lineWidth=1;
-  for(let k=0;k<=4;k++){const p=k*64+2;g.beginPath();g.moveTo(p,0);g.lineTo(p,h);g.stroke();g.beginPath();g.moveTo(0,p);g.lineTo(w,p);g.stroke();}
+  for(let i=0;i<5200*S*S;i++){const x=rng()*w,y=rng()*h,s=(.5+rng()*1.8)*S;const v=Math.floor(158+rng()*68);g.fillStyle=`rgba(${v},${v-5},${v-18},${.12+rng()*.22})`;g.fillRect(x,y,s,s);}
+  for(let i=0;i<9;i++){const x=rng()*w,y=rng()*h,r=(10+rng()*42)*S;const gr=g.createRadialGradient(x,y,0,x,y,r);gr.addColorStop(0,'rgba(110,100,82,.12)');gr.addColorStop(1,'rgba(110,100,82,0)');g.fillStyle=gr;g.fillRect(x-r,y-r,r*2,r*2);}
+  // stained joints, fine cracks and warm/cool slab variation
+  for(let i=0;i<220;i++){const x=rng()*w,y=rng()*h,v=Math.floor(150+rng()*72);g.fillStyle=`rgba(${v},${v-6},${v-20},${.10+rng()*.16})`;g.fillRect(x,y,(1+rng()*2.4)*S,(1+rng()*2.4)*S);}
+  g.strokeStyle='rgba(128,118,100,.62)';g.lineWidth=2.4*S;
+  for(let k=0;k<=4;k++){const p=k*64*S;g.beginPath();g.moveTo(p,0);g.lineTo(p,h);g.stroke();g.beginPath();g.moveTo(0,p);g.lineTo(w,p);g.stroke();}
+  g.strokeStyle='rgba(255,250,238,.4)';g.lineWidth=1*S;
+  for(let k=0;k<=4;k++){const p=k*64*S+2*S;g.beginPath();g.moveTo(p,0);g.lineTo(p,h);g.stroke();g.beginPath();g.moveTo(0,p);g.lineTo(w,p);g.stroke();}
+  g.strokeStyle='rgba(104,96,82,.34)';g.lineWidth=.9*S;
+  for(let i=0;i<4;i++){let x=rng()*w,y=rng()*h;g.beginPath();g.moveTo(x,y);for(let k=0;k<5;k++){x+=(rng()-.5)*26*S;y+=(rng()-.5)*26*S;g.lineTo(x,y);}g.stroke();}
  });
 }
 function makeRoofTexture(){
  return canvasTex(256,256,(g,w,h)=>{
-  g.fillStyle='#82868a';g.fillRect(0,0,w,h);
+  paintAggregateBase(g,w,h,[130,134,138],16,4127);
   const rng=seeded(4127);
-  for(let i=0;i<7000;i++){const x=rng()*w,y=rng()*h,s=.5+rng()*2;const v=Math.floor(95+rng()*75);g.fillStyle=`rgba(${v},${v+1},${v+2},${.2+rng()*.3})`;g.fillRect(x,y,s,s);}
+  for(let i=0;i<1200;i++){const x=rng()*w,y=rng()*h,s=.5+rng()*2.4,v=Math.floor(92+rng()*88);g.fillStyle=`rgba(${v},${v+1},${v+2},${.16+rng()*.28})`;g.fillRect(x,y,s,s);}
   g.strokeStyle='rgba(48,52,56,.5)';g.lineWidth=2;
   for(let k=0;k<=4;k++){const p=k*64;g.beginPath();g.moveTo(p,0);g.lineTo(p,h);g.stroke();g.beginPath();g.moveTo(0,p);g.lineTo(w,p);g.stroke();}
-  for(let i=0;i<7;i++){const x=rng()*w,y=rng()*h,r=12+rng()*30;const gr=g.createRadialGradient(x,y,0,x,y,r);gr.addColorStop(0,'rgba(40,42,44,.28)');gr.addColorStop(1,'rgba(40,42,44,0)');g.fillStyle=gr;g.fillRect(x-r,y-r,r*2,r*2);}
+  for(let i=0;i<9;i++){const x=rng()*w,y=rng()*h,r=12+rng()*30;const gr=g.createRadialGradient(x,y,0,x,y,r);gr.addColorStop(0,'rgba(40,42,44,.28)');gr.addColorStop(1,'rgba(40,42,44,0)');g.fillStyle=gr;g.fillRect(x-r,y-r,r*2,r*2);}
  });
 }
+// Sidewalk & roof PBR detail: scored concrete slabs and standing-seam gravel roofs.
+const islandSidewalkN=normalTexFromHeight(isMobile?64:128,isMobile?64:128,(x,y,w,h)=>{
+ const u=(x+.5)/w*4,v=(y+.5)/h*4;
+ const du=Math.abs(u-Math.round(u)),dv=Math.abs(v-Math.round(v));
+ const groove=Math.min(du,dv)<.03?-.85:0;
+ return tileFbm(u/4,v/4,7,7.1,3)*.34+tileNoise(u/4,v/4,30,2.2)*.30+groove;
+},2.4);
+islandSidewalkN.wrapS=islandSidewalkN.wrapT=THREE.RepeatWrapping;
+const islandSidewalkR=roughTexFromFn(isMobile?64:128,isMobile?64:128,(x,y,w,h)=>{
+ const u=(x+.5)/w*4,v=(y+.5)/h*4;
+ const du=Math.abs(u-Math.round(u)),dv=Math.abs(v-Math.round(v));
+ const groove=Math.min(du,dv)<.03?.10:0;
+ return .86+(tileFbm(u/4,v/4,8,3.3,3)-.5)*.11+groove;
+});
+islandSidewalkR.wrapS=islandSidewalkR.wrapT=THREE.RepeatWrapping;
+const islandRoofN=normalTexFromHeight(isMobile?64:128,isMobile?64:128,(x,y,w,h)=>{
+ const u=(x+.5)/w*4,v=(y+.5)/h*4;
+ const seam=Math.min(Math.abs(u-Math.round(u)),Math.abs(v-Math.round(v)))<.028?-.7:0;
+ return tileNoise(u/4,v/4,56,3.1)*.42+tileFbm(u/4,v/4,7,2.6,3)*.42+seam;
+},2.5);
+islandRoofN.wrapS=islandRoofN.wrapT=THREE.RepeatWrapping;
+const islandRoofR=roughTexFromFn(isMobile?64:128,isMobile?64:128,(x,y,w,h)=>{
+ const u=(x+.5)/w*4,v=(y+.5)/h*4;
+ return .88+(tileFbm(u/4,v/4,11,4.3,3)-.5)*.15;
+});
 const streetTex=makeStreetTexture(),intersectionTex=makeIntersectionTexture(),asphaltTex=makeSimpleAsphalt(),sidewalkTex=makeSidewalkTexture(),roofTex=makeRoofTexture();
-const streetMat=new THREE.MeshStandardMaterial({map:streetTex,roughness:.82,metalness:.06,envMapIntensity:.5});streetMat.name='city-street';
-const intersectionMat=new THREE.MeshStandardMaterial({map:intersectionTex,roughness:.82,metalness:.06,envMapIntensity:.5});intersectionMat.name='city-intersection';
-const asphaltMat=new THREE.MeshStandardMaterial({map:asphaltTex,roughness:.84,metalness:.05,envMapIntensity:.45});asphaltMat.name='city-patch';
-const sidewalkMat=new THREE.MeshStandardMaterial({map:sidewalkTex,roughness:.86,metalness:0,envMapIntensity:.3});sidewalkMat.name='sidewalk';
-const roofMat=new THREE.MeshStandardMaterial({map:roofTex,roughness:.9,metalness:.08,envMapIntensity:.35});roofMat.name='roof';
+const streetMat=new THREE.MeshStandardMaterial({map:streetTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:islandAsphaltR,roughness:1,metalness:.05,envMapIntensity:.46});streetMat.name='city-street';
+const intersectionMat=new THREE.MeshStandardMaterial({map:intersectionTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:islandAsphaltR,roughness:1,metalness:.05,envMapIntensity:.46});intersectionMat.name='city-intersection';
+const asphaltMat=new THREE.MeshStandardMaterial({map:asphaltTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:islandAsphaltR,roughness:1,metalness:.04,envMapIntensity:.42});asphaltMat.name='city-patch';
+const sidewalkMat=new THREE.MeshStandardMaterial({map:sidewalkTex,normalMap:islandSidewalkN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:islandSidewalkR,roughness:1,metalness:0,envMapIntensity:.3});sidewalkMat.name='sidewalk';
+const roofMat=new THREE.MeshStandardMaterial({map:roofTex,normalMap:islandRoofN,normalScale:new THREE.Vector2(.65,.65),roughnessMap:islandRoofR,roughness:1,metalness:.06,envMapIntensity:.35});roofMat.name='roof';
 roofTex.anisotropy=Math.min(8,MAX_ANISO);sidewalkTex.anisotropy=Math.min(8,MAX_ANISO);
 
 // ===== Coastal sidewalk ribbons along the ring road =====
