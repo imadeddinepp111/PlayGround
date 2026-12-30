@@ -58,6 +58,10 @@ uniform sampler2D tDepth;
 uniform sampler2D tBloom0;
 uniform sampler2D tBloom1;
 uniform sampler2D tBloom2;
+#if BLOOM_LEVELS > 3
+uniform sampler2D tBloom3;
+uniform vec2 uBloomTexel3;
+#endif
 uniform mat4 uProj;
 uniform mat4 uInvProj;
 uniform mat4 uCamWorld;
@@ -82,6 +86,7 @@ uniform float uTint;
 uniform float uContrast;
 uniform float uSaturation;
 uniform float uVibrance;
+uniform float uHighlightDesat;
 uniform float uLift;
 uniform float uFade;
 uniform float uVignette;
@@ -267,6 +272,10 @@ void main(){
   vec3 bloom=sampleBloomMip(tBloom0,uv,uBloomTexel0)*0.50;
   bloom+=sampleBloomMip(tBloom1,uv,uBloomTexel1)*0.34;
   bloom+=sampleBloomMip(tBloom2,uv,uBloomTexel2)*0.26;
+#if BLOOM_LEVELS > 3
+  // very wide desktop-only mip wraps bright sun, chrome and neon in a soft photographic veil
+  bloom+=sampleBloomMip(tBloom3,uv,uBloomTexel3)*0.18;
+#endif
   col+=bloom*uBloom*vec3(1.0,0.945,0.875);
 
   // ---- white balance & exposure in linear light ----
@@ -286,6 +295,8 @@ void main(){
   float l2=clamp(dot(c,vec3(0.2126,0.7152,0.0722)),0.0,1.0);
   float sw=pow(1.0-l2,2.6),hw=pow(l2,2.4);
   c+=uShadowTint*sw+uHighlightTint*hw;
+  // highlight desaturation: bright sunlit walls & neon keep shape instead of clipping to saturated white/yellow
+  c=mix(c,vec3(l2),uHighlightDesat*smoothstep(0.66,1.0,l2));
   // filmic lift / faded blacks
   c=c*(1.0-uFade)+uLift*(1.0-smoothstep(0.0,0.42,l2));
   c=clamp(c,0.0,1.0);
@@ -308,20 +319,22 @@ const GRADES = {
     contrast: 1.075, saturation: 1.085, vibrance: 0.22,
     lift: 0.022, fade: 0.012,
     shadowTint: [-0.014, 0.008, 0.030], highlightTint: [0.032, 0.016, -0.010],
-    bloom: 0.58, bloomThreshold: 0.90, bloomKnee: 0.58,
+    highlightDesat: 0.08,
+    bloom: 0.54, bloomThreshold: 0.90, bloomKnee: 0.58, nightBloom: 0.85, nightThreshold: 0.20,
     vignette: 0.27, grain: 0.024, chroma: 0.0022,
     dof: 1.0, focusRange: 11.0, ssr: 0.52
   },
   la: {
-    // sun-drenched, photoreal LA look: natural warm daylight, lifted cool shadows,
-    // restrained saturation, gentle highlight halation and a creamy lens blur
-    exposure: 1.055, temp: 0.044, tint: -0.004,
-    contrast: 1.095, saturation: 1.085, vibrance: 0.24,
-    lift: 0.012, fade: 0.009,
-    shadowTint: [-0.026, 0.005, 0.048], highlightTint: [0.036, 0.020, -0.010],
-    bloom: 0.56, bloomThreshold: 0.92, bloomKnee: 0.60,
-    vignette: 0.24, grain: 0.019, chroma: 0.0022,
-    dof: 1.15, focusRange: 12.0, ssr: 0.70
+    // sun-drenched, photoreal LA look: cleaner daylight balance, lifted cool shadows, richer
+    // controlled colour and wide sun / neon halation without clipping bright facades & signs
+    exposure: 1.03, temp: 0.034, tint: -0.002,
+    contrast: 1.08, saturation: 1.06, vibrance: 0.26,
+    lift: 0.018, fade: 0.006,
+    shadowTint: [-0.020, 0.006, 0.042], highlightTint: [0.026, 0.014, -0.007],
+    highlightDesat: 0.22,
+    bloom: 0.54, bloomThreshold: 0.88, bloomKnee: 0.58, nightBloom: 0.66, nightThreshold: 0.16,
+    vignette: 0.22, grain: 0.016, chroma: 0.0018,
+    dof: 1.12, focusRange: 12.0, ssr: 0.58
   }
 };
 
@@ -331,6 +344,7 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
   const hdrOK = isWebGL2 && (renderer.extensions.has('EXT_color_buffer_half_float') || renderer.extensions.has('EXT_color_buffer_float'));
   const colorType = hdrOK ? THREE.HalfFloatType : THREE.UnsignedByteType;
   const maxSamples = isMobile ? 0 : Math.min(4, renderer.capabilities.maxSamples || 0);
+  const bloomMipCount = isMobile ? 3 : 4;
 
   const quadGeo = new THREE.PlaneGeometry(2, 2);
   const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -353,10 +367,10 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
   });
   const compositeMat = new THREE.ShaderMaterial({
     ...baseMatOpts, vertexShader: VERT, fragmentShader: COMPOSITE_FRAG,
-    defines: { TAPS: isMobile ? 8 : 16, SSR_STEPS: isMobile ? 0 : 12 },
+    defines: { TAPS: isMobile ? 8 : 16, SSR_STEPS: isMobile ? 0 : 12, BLOOM_LEVELS: bloomMipCount },
     uniforms: {
       tScene: { value: null }, tDepth: { value: null },
-      tBloom0: { value: null }, tBloom1: { value: null }, tBloom2: { value: null },
+      tBloom0: { value: null }, tBloom1: { value: null }, tBloom2: { value: null }, tBloom3: { value: null },
       uProj: { value: new THREE.Matrix4() }, uInvProj: { value: new THREE.Matrix4() },
       uCamWorld: { value: new THREE.Matrix4() }, uView: { value: new THREE.Matrix4() },
       uTexel: { value: new THREE.Vector2(1, 1) }, uSSR: { value: 0.65 },
@@ -364,6 +378,7 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
       uBloomTexel0: { value: new THREE.Vector2(1, 1) },
       uBloomTexel1: { value: new THREE.Vector2(1, 1) },
       uBloomTexel2: { value: new THREE.Vector2(1, 1) },
+      uBloomTexel3: { value: new THREE.Vector2(1, 1) },
       uNear: { value: 0.1 }, uFar: { value: 1700 },
       uFocus: { value: 9 }, uFocusRange: { value: 11 },
       uDof: { value: 1 }, uSpeedBlur: { value: 0 },
@@ -371,6 +386,7 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
       uBloom: { value: 0.42 },
       uExposure: { value: 1.02 }, uTemp: { value: 0.03 }, uTint: { value: 0 },
       uContrast: { value: 1.05 }, uSaturation: { value: 1.08 }, uVibrance: { value: 0.2 },
+      uHighlightDesat: { value: 0.08 },
       uLift: { value: 0.02 }, uFade: { value: 0.01 },
       uVignette: { value: 0.27 }, uGrain: { value: 0.022 }, uChroma: { value: 0.002 },
       uShadowTint: { value: new THREE.Vector3(-0.014, 0.008, 0.03) },
@@ -395,9 +411,9 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
     stencilBuffer: false, samples: 0
   };
-  // three mip levels (1/2, 1/4, 1/8) of separable gaussian blur give the bloom both a bright
-  // emissive core and a wide, soft halation around headlights, neon signs and lit windows
-  const bloomMips = [0, 1, 2].map(() => ({
+  // mip levels (1/2, 1/4, 1/8 — plus 1/16 on desktop) of separable gaussian blur give the bloom
+  // both a bright emissive core and a wide, soft halation around sun, headlights, neon and windows
+  const bloomMips = Array.from({ length: bloomMipCount }, () => ({
     a: new THREE.WebGLRenderTarget(1, 1, bloomOpts),
     b: new THREE.WebGLRenderTarget(1, 1, bloomOpts),
     w: 1, h: 1
@@ -419,11 +435,12 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     u.uLift.value = g.lift; u.uFade.value = g.fade;
     u.uShadowTint.value.fromArray(g.shadowTint);
     u.uHighlightTint.value.fromArray(g.highlightTint);
-    u.uBloom.value = g.bloom * (1 + n * 0.85);
+    u.uHighlightDesat.value = (g.highlightDesat || 0) * (1 + n * 0.55);
+    u.uBloom.value = g.bloom * (1 + n * (g.nightBloom ?? 0.85));
     u.uVignette.value = g.vignette * (1 + n * 0.16); u.uGrain.value = g.grain * (1 - n * 0.22); u.uChroma.value = g.chroma;
     u.uDof.value = g.dof; u.uFocusRange.value = g.focusRange * (1 + n * 0.12);
     u.uSSR.value = isMobile ? 0.0 : (g.ssr || 0);
-    brightMat.uniforms.uThreshold.value = g.bloomThreshold * (1 - n * 0.20);
+    brightMat.uniforms.uThreshold.value = g.bloomThreshold * (1 - n * (g.nightThreshold ?? 0.20));
     brightMat.uniforms.uKnee.value = g.bloomKnee;
   }
 
@@ -523,6 +540,7 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     u.tBloom0.value = bloomMips[0].a.texture;
     u.tBloom1.value = bloomMips[1].a.texture;
     u.tBloom2.value = bloomMips[2].a.texture;
+    if (bloomMips[3]) u.tBloom3.value = bloomMips[3].a.texture;
     u.uNear.value = camera.near;
     u.uFar.value = camera.far;
     if (state.focus !== undefined) u.uFocus.value = state.focus;
