@@ -9,12 +9,56 @@ let activeMapId='island',LA=null;
 const canvas=document.querySelector('#world');
 const coarsePointer=matchMedia('(pointer:coarse)').matches;
 const isMobile=innerWidth<=700||innerHeight<=540||(coarsePointer&&Math.min(innerWidth,innerHeight)<=700);
+// ===== Percentage-closer soft shadows (desktop) =====
+// Three's stock PCF uses one fixed kernel width for every shadow, so a wing mirror gets the same blur
+// as a 40-storey tower. Replace just the PCF branch of the shared shadow chunk with a compact blocker
+// search + distance-scaled PCF disc: contact edges stay tight while silhouettes soften with occluder
+// distance. Phones keep the lighter stock 17-tap PCF path, and any chunk mismatch falls back safely.
+function installSoftShadowChunk(){
+ const chunk=THREE.ShaderChunk.shadowmap_pars_fragment;
+ const a=chunk.indexOf('#if defined( SHADOWMAP_TYPE_PCF )');
+ const b=chunk.indexOf('#elif defined( SHADOWMAP_TYPE_PCF_SOFT )',a);
+ if(a<0||b<=a)return false;
+ const pcss=`#if defined( SHADOWMAP_TYPE_PCF )
+			vec2 texelSize = vec2( 1.0 ) / shadowMapSize;
+			float maxRadius = shadowRadius;
+			float blockerSum = 0.0;
+			float blockerCount = 0.0;
+			for ( int i = 0; i < 14; i ++ ) {
+				float fi = float( i ) + 0.5;
+				float r = sqrt( fi / 14.0 ) * maxRadius;
+				float a = fi * 2.39996323;
+				vec2 uv = shadowCoord.xy + vec2( cos( a ), sin( a ) ) * r * texelSize;
+				float d = unpackRGBAToDepth( texture2D( shadowMap, uv ) );
+				if ( d < shadowCoord.z - 0.00018 ) { blockerSum += d; blockerCount += 1.0; }
+			}
+			if ( blockerCount < 0.5 ) {
+				shadow = 1.0;
+			} else {
+				float blockerDist = max( shadowCoord.z - blockerSum / blockerCount, 0.0 );
+				// The shadow frustum spans ~1000 world units: ~7.5 m of occluder height reaches full softness.
+				float penumbra = clamp( 0.65 + blockerDist * 7600.0, 0.65, maxRadius );
+				float lit = 0.0;
+				for ( int i = 0; i < 24; i ++ ) {
+					float fi = float( i ) + 0.5;
+					float r = sqrt( fi / 24.0 ) * penumbra;
+					float a = fi * 2.39996323 + 0.9;
+					vec2 uv = shadowCoord.xy + vec2( cos( a ), sin( a ) ) * r * texelSize;
+					lit += texture2DCompare( shadowMap, uv, shadowCoord.z );
+				}
+				shadow = lit / 24.0;
+			}
+		`;
+ THREE.ShaderChunk.shadowmap_pars_fragment=chunk.slice(0,a)+pcss+chunk.slice(b);
+ return true;
+}
+const softShadowPCSS=!isMobile&&installSoftShadowChunk();
 const renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'});
 renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));
 renderer.setSize(innerWidth,innerHeight);
 renderer.shadowMap.enabled=true;
-// Desktop uses radius-driven 17-tap PCF for wide penumbras; phones keep the cheaper fixed PCF-soft kernel.
-renderer.shadowMap.type=isMobile?THREE.PCFSoftShadowMap:THREE.PCFShadowMap;
+// Desktop runs the contact-hardening PCSS chunk installed above; phones keep the 17-tap PCF kernel.
+renderer.shadowMap.type=THREE.PCFShadowMap;
 renderer.outputColorSpace=THREE.SRGBColorSpace;
 renderer.toneMapping=THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure=1.08;
@@ -93,9 +137,10 @@ sunLight.shadow.mapSize.set(shadowRes,shadowRes);
 {
  // Tight frustum that rides with the car → ~4x finer shadow texels for crisp contact and soft far penumbras.
  const sc=sunLight.shadow.camera;sc.left=-88;sc.right=88;sc.top=88;sc.bottom=-88;sc.near=20;sc.far=1000;sc.updateProjectionMatrix();
- sunLight.shadow.bias=-.00022;sunLight.shadow.normalBias=.036;
- // PCFShadowMap honours shadow.radius: ~36 cm penumbra on desktop; the phone kernel stays tight and cheap.
- sunLight.shadow.radius=isMobile?2.0:4.2;
+ // PCSS: shadow.radius is the maximum penumbra in shadow texels (~0.52 m on desktop, ~0.48 m on phones).
+ // Tight near-field kernels keep contact edges readable while tall occluders bloom to the full radius.
+ sunLight.shadow.bias=-.00020;sunLight.shadow.normalBias=.040;
+ sunLight.shadow.radius=isMobile?2.6:6.0;
 }
 scene.add(sunLight,sunLight.target);
 const SUN_OFFSET=SUN_DIR.clone().multiplyScalar(430);
@@ -196,6 +241,29 @@ function normalTexFromHeight(w,h,heightFn,strength=2){
  }
  ctx.putImageData(img,0,0);
  const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.NoColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=Math.min(8,MAX_ANISO);return t;
+}
+// Shared procedural tangent-space normals so every solid surface has micro-relief under the low sun:
+// stucco walls, barrel roof tiles, limestone trim, timber, palm bark, woven awnings, foliage, rubber
+// and automotive clearcoat. One atlas per material family, tiled through each mesh's own UVs.
+const DETAIL_N={};
+{
+ const S=isMobile?96:192,Q=isMobile?64:128;
+ const mk=(name,size,strength,heightFn)=>{
+  const t=normalTexFromHeight(size,size,heightFn,strength);
+  t.name='detail-normal-'+name;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=Math.min(8,MAX_ANISO);
+  DETAIL_N[name]=t;return t;
+ };
+ const uv=(x,y,w,h)=>[(x+.5)/w,(y+.5)/h];
+ mk('stucco',S,3.5,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileFbm(u,v,16,3.7,4)*.62+tileNoise(u,v,64,9.1)*.24+Math.sin((u*5+tileFbm(u,v,4,3.1,3)*2.4)*Math.PI*2)*.12;});
+ mk('rooftile',S,4.2,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);const cols=7,rows=9,cx=u*cols,row=v*rows+Math.floor(cx)*.5,fx=cx-Math.floor(cx),fy=row-Math.floor(row);return Math.pow(Math.max(0,Math.sin(fx*Math.PI)),.7)*(.55+.45*Math.sin(fy*Math.PI))*.72+tileNoise(u,v,40,5.3)*.08;});
+ mk('limestone',Q,2.6,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileFbm(u,v,18,17.3,4)*.6+tileNoise(u,v,70,5.9)*.2-(tileNoise(u,v,24,9.2)>.74?.22:0);});
+ mk('wood',Q,2.8,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return Math.sin((v*14+tileFbm(u,v,5,4.7,2)*5)*Math.PI*2)*.55+tileFbm(u,v,9,11.2,3)*.45;});
+ mk('bark',Q,3.4,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return Math.abs(Math.sin((u*10+tileFbm(u,v,4,2.9,2)*2.6)*Math.PI))*.8+tileFbm(u,v,22,7.2,3)*.3;});
+ mk('fabric',Q,2.4,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return (0.5+0.5*Math.sin(u*Math.PI*2*32))*(0.5+0.5*Math.sin(v*Math.PI*2*32))*.7+tileNoise(u,v,40,12.4)*.16;});
+ mk('foliage',Q,3.6,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileFbm(u,v,11,7.4,4)*.65+tileNoise(u,v,48,2.8)*.35;});
+ mk('paint',Q,1.6,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileHash(x,y,w,11.3)*.5+tileNoise(u,v,30,4.1)*.32+tileFbm(u,v,8,6.8,2)*.38;});
+ mk('leather',Q,2.4,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileFbm(u,v,30,12.1,2)*.5+Math.pow(1-Math.abs(tileNoise(u,v,19,5.7)-.5)*2,2)*.5;});
+ mk('rubber',Q,2.2,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileNoise(u,v,28,8.8)*.55+Math.abs(Math.sin(v*Math.PI*18))* .3+tileHash(x,y,w,3.3)*.15;});
 }
 // Builds a non-colour roughness map from a 0..1 value function.
 function roughTexFromFn(w,h,valFn){
@@ -410,7 +478,7 @@ const terrainGeo=new THREE.PlaneGeometry(islandRx*2.15,islandRz*2.15,260,230);te
  terrainGeo.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
  terrainGeo.computeVertexNormals();
 }
-const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,map:groundDetailTex,normalMap:groundNormalTex,normalScale:new THREE.Vector2(.72,.72),roughnessMap:groundRoughTex,roughness:1,metalness:0,vertexColors:true});
+const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,map:groundDetailTex,normalMap:groundNormalTex,normalScale:new THREE.Vector2(.9,.9),roughnessMap:groundRoughTex,roughness:1,metalness:0,vertexColors:true});
 terrainMat.envMapIntensity=.3;
 const islandRoot=new THREE.Group();islandRoot.name='island-world';scene.add(islandRoot);
 const terrain=new THREE.Mesh(terrainGeo,terrainMat);terrain.receiveShadow=true;terrain.name='island terrain';islandRoot.add(terrain);
@@ -505,10 +573,10 @@ function meshCyl(parent,rt,rb,h,seg,mat,x,y,z,cast=true,open=false){const m=new 
 function meshSph(parent,r,seg,mat,x,y,z,cast=true){const m=new THREE.Mesh(new THREE.SphereGeometry(r,seg,Math.max(6,seg-2)),mat);m.position.set(x,y,z);m.castShadow=cast;parent.add(m);return m;}
 function isOccupied(x,z,pad=0){for(const o of occupied){if(Math.hypot(x-o.x,z-o.z)<o.r+pad)return true;}return false;}
 
-const concreteMat=new THREE.MeshStandardMaterial({color:0xcdc5b4,roughness:.84,metalness:0,side:THREE.DoubleSide,envMapIntensity:.4});
-const concreteDark=new THREE.MeshStandardMaterial({color:0x9d978a,roughness:.9,metalness:0,side:THREE.DoubleSide});
-const concreteLight=new THREE.MeshStandardMaterial({color:0xdfd8c8,roughness:.8,metalness:0});
-const curbMat=new THREE.MeshStandardMaterial({color:0xd8d2c2,roughness:.7,metalness:.05});
+const concreteMat=new THREE.MeshStandardMaterial({color:0xcdc5b4,roughness:.84,metalness:0,side:THREE.DoubleSide,envMapIntensity:.4,normalMap:DETAIL_N.limestone,normalScale:new THREE.Vector2(.5,.5)});
+const concreteDark=new THREE.MeshStandardMaterial({color:0x9d978a,roughness:.9,metalness:0,side:THREE.DoubleSide,normalMap:DETAIL_N.limestone,normalScale:new THREE.Vector2(.45,.45)});
+const concreteLight=new THREE.MeshStandardMaterial({color:0xdfd8c8,roughness:.8,metalness:0,normalMap:DETAIL_N.limestone,normalScale:new THREE.Vector2(.38,.38)});
+const curbMat=new THREE.MeshStandardMaterial({color:0xd8d2c2,roughness:.7,metalness:.05,normalMap:DETAIL_N.limestone,normalScale:new THREE.Vector2(.34,.34)});
 const metalPole=new THREE.MeshStandardMaterial({color:0x2f363b,roughness:.42,metalness:.75,envMapIntensity:1.1});
 const globeMat=new THREE.MeshStandardMaterial({color:0xfff6e2,emissive:0xffe9bd,emissiveIntensity:1.9,roughness:.25,metalness:0});
 const lampHeadMat=new THREE.MeshStandardMaterial({color:0x3a4045,emissive:0xffe6b4,emissiveIntensity:1.25,roughness:.5,metalness:.4});
@@ -627,7 +695,7 @@ const islandAsphaltR=roughTexFromFn(isMobile?64:128,isMobile?64:128,(x,y,w,h)=>{
  return .83+(n-.5)*.15-(patch>.64?.07:0)-(track<.075?.07:0);
 });
 islandAsphaltR.wrapS=THREE.ClampToEdgeWrapping;
-const roadMat=new THREE.MeshStandardMaterial({map:makeRoadTexture(),normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:islandAsphaltR,roughness:1,metalness:.04,envMapIntensity:.42});
+const roadMat=new THREE.MeshStandardMaterial({map:makeRoadTexture(),normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:islandAsphaltR,roughness:1,metalness:.04,envMapIntensity:.42});
 {
  const pos=[],uv=[],idx=[];let acc=0;const hw=roadWidth/2;
  for(let i=0;i<=ROAD_N;i++){
@@ -731,13 +799,13 @@ for(let i=6;i<ROAD_N;i+=9){
 
 // ===== Coastal village (low-rise houses around the island) =====
 const buildingColors=[0xd8ccb2,0xcbb99d,0xe3dccb,0xbca98f,0xd4c5ab];
-const wallMats=buildingColors.map(color=>{const m=new THREE.MeshStandardMaterial({color,roughness:.88,envMapIntensity:.3});m.name='village-wall';return m;});
-const roofMats=[0x8a5a48,0x9e6b50,0x776d5d].map(color=>{const m=new THREE.MeshStandardMaterial({color,roughness:.92});m.name='village-roof';return m;});
+const wallMats=buildingColors.map(color=>{const m=new THREE.MeshStandardMaterial({color,normalMap:DETAIL_N.stucco,normalScale:new THREE.Vector2(.72,.72),roughness:.88,envMapIntensity:.3});m.name='village-wall';return m;});
+const roofMats=[0x8a5a48,0x9e6b50,0x776d5d].map(color=>{const m=new THREE.MeshStandardMaterial({color,normalMap:DETAIL_N.rooftile,normalScale:new THREE.Vector2(.95,.95),roughness:.82,envMapIntensity:.26});m.name='village-roof';return m;});
 const windowMat=new THREE.MeshStandardMaterial({color:0x3c5960,roughness:.14,metalness:.62,emissive:0x162a30,emissiveIntensity:.16,envMapIntensity:1.15});windowMat.name='village-window';
-const trimMat=new THREE.MeshStandardMaterial({color:0xeee4d0,roughness:.85});trimMat.name='trim';
-const frameMat=new THREE.MeshStandardMaterial({color:0xf5eee2,roughness:.7});frameMat.name='frame';
-const shutterMat=new THREE.MeshStandardMaterial({color:0x4d6b70,roughness:.65});shutterMat.name='shutter';
-const awningMats=[0x9b4a3c,0x3f6a70,0xc49a5b,0x5d7b58].map(color=>{const m=new THREE.MeshStandardMaterial({color,roughness:.8});m.name='awning';return m;});
+const trimMat=new THREE.MeshStandardMaterial({color:0xeee4d0,normalMap:DETAIL_N.limestone,normalScale:new THREE.Vector2(.55,.55),roughness:.85});trimMat.name='trim';
+const frameMat=new THREE.MeshStandardMaterial({color:0xf5eee2,normalMap:DETAIL_N.wood,normalScale:new THREE.Vector2(.36,.36),roughness:.7});frameMat.name='frame';
+const shutterMat=new THREE.MeshStandardMaterial({color:0x4d6b70,normalMap:DETAIL_N.wood,normalScale:new THREE.Vector2(.62,.62),roughness:.65});shutterMat.name='shutter';
+const awningMats=[0x9b4a3c,0x3f6a70,0xc49a5b,0x5d7b58].map(color=>{const m=new THREE.MeshStandardMaterial({color,normalMap:DETAIL_N.fabric,normalScale:new THREE.Vector2(.46,.46),roughness:.8});m.name='awning';return m;});
 const lampMat=new THREE.MeshStandardMaterial({color:0xfff0c8,emissive:0xffe2a0,emissiveIntensity:2.3,roughness:.4});lampMat.name='lantern';
 const metalMat=new THREE.MeshStandardMaterial({color:0x8d8f8a,metalness:.8,roughness:.3,envMapIntensity:1.1});metalMat.name='metal';
 let villageCount=0;
@@ -800,8 +868,8 @@ let villageCount=0;
 // ===== Collider helpers & shared street materials =====
 function addColliderBox(x,z,hw,hd,rot=0){colliders.push({type:'box',x,z,hw,hd,rot});}
 function addColliderCircle(x,z,r){colliders.push({type:'circle',x,z,r});}
-const benchWoodMat=new THREE.MeshStandardMaterial({color:0x80593a,roughness:.82,metalness:0,envMapIntensity:.25});benchWoodMat.name='bench-wood';
-const hedgeMat=new THREE.MeshStandardMaterial({color:0x4d6a34,roughness:.94,metalness:0,envMapIntensity:.2});hedgeMat.name='hedge';
+const benchWoodMat=new THREE.MeshStandardMaterial({color:0x80593a,normalMap:DETAIL_N.wood,normalScale:new THREE.Vector2(.65,.65),roughness:.82,metalness:0,envMapIntensity:.25});benchWoodMat.name='bench-wood';
+const hedgeMat=new THREE.MeshStandardMaterial({color:0x4d6a34,normalMap:DETAIL_N.foliage,normalScale:new THREE.Vector2(.8,.8),roughness:.94,metalness:0,envMapIntensity:.2});hedgeMat.name='hedge';
 const flowerMats=[0xe8a0b0,0xf2d06a,0xd96a5a,0xf4f0e2].map(c=>new THREE.MeshStandardMaterial({color:c,roughness:.7}));
 
 // ===== Palm trees (shared across coast, promenade and downtown) =====
@@ -840,7 +908,7 @@ const palmTrunkTex=canvasTex(128,256,(g,w,h)=>{
  }
  for(let i=0;i<160;i++){const x=rng()*w,y=rng()*h;g.fillStyle=`rgba(${50+rng()*40},${38+rng()*30},${24+rng()*20},${.12+rng()*.18})`;g.fillRect(x,y,1.6,4+rng()*8);}
 });
-const palmTrunkMat=new THREE.MeshStandardMaterial({map:palmTrunkTex,roughness:.94,metalness:0,envMapIntensity:.18});
+const palmTrunkMat=new THREE.MeshStandardMaterial({map:palmTrunkTex,normalMap:DETAIL_N.bark,normalScale:new THREE.Vector2(.9,.9),roughness:.94,metalness:0,envMapIntensity:.18});
 palmTrunkMat.name='palm-trunk';
 const coconutMat=new THREE.MeshStandardMaterial({color:0x5a4527,roughness:.85});
 function palmTrunkGeo(height,lean){
@@ -983,11 +1051,11 @@ const islandRoofR=roughTexFromFn(isMobile?64:128,isMobile?64:128,(x,y,w,h)=>{
  return .88+(tileFbm(u/4,v/4,11,4.3,3)-.5)*.15;
 });
 const streetTex=makeStreetTexture(),intersectionTex=makeIntersectionTexture(),asphaltTex=makeSimpleAsphalt(),sidewalkTex=makeSidewalkTexture(),roofTex=makeRoofTexture();
-const streetMat=new THREE.MeshStandardMaterial({map:streetTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:islandAsphaltR,roughness:1,metalness:.05,envMapIntensity:.46});streetMat.name='city-street';
-const intersectionMat=new THREE.MeshStandardMaterial({map:intersectionTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:islandAsphaltR,roughness:1,metalness:.05,envMapIntensity:.46});intersectionMat.name='city-intersection';
-const asphaltMat=new THREE.MeshStandardMaterial({map:asphaltTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:islandAsphaltR,roughness:1,metalness:.04,envMapIntensity:.42});asphaltMat.name='city-patch';
-const sidewalkMat=new THREE.MeshStandardMaterial({map:sidewalkTex,normalMap:islandSidewalkN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:islandSidewalkR,roughness:1,metalness:0,envMapIntensity:.3});sidewalkMat.name='sidewalk';
-const roofMat=new THREE.MeshStandardMaterial({map:roofTex,normalMap:islandRoofN,normalScale:new THREE.Vector2(.65,.65),roughnessMap:islandRoofR,roughness:1,metalness:.06,envMapIntensity:.35});roofMat.name='roof';
+const streetMat=new THREE.MeshStandardMaterial({map:streetTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:islandAsphaltR,roughness:1,metalness:.05,envMapIntensity:.46});streetMat.name='city-street';
+const intersectionMat=new THREE.MeshStandardMaterial({map:intersectionTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:islandAsphaltR,roughness:1,metalness:.05,envMapIntensity:.46});intersectionMat.name='city-intersection';
+const asphaltMat=new THREE.MeshStandardMaterial({map:asphaltTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:islandAsphaltR,roughness:1,metalness:.04,envMapIntensity:.42});asphaltMat.name='city-patch';
+const sidewalkMat=new THREE.MeshStandardMaterial({map:sidewalkTex,normalMap:islandSidewalkN,normalScale:new THREE.Vector2(.86,.86),roughnessMap:islandSidewalkR,roughness:1,metalness:0,envMapIntensity:.3});sidewalkMat.name='sidewalk';
+const roofMat=new THREE.MeshStandardMaterial({map:roofTex,normalMap:islandRoofN,normalScale:new THREE.Vector2(.86,.86),roughnessMap:islandRoofR,roughness:1,metalness:.06,envMapIntensity:.35});roofMat.name='roof';
 roofTex.anisotropy=Math.min(8,MAX_ANISO);sidewalkTex.anisotropy=Math.min(8,MAX_ANISO);
 
 // ===== Coastal sidewalk ribbons along the ring road =====
@@ -2272,7 +2340,7 @@ const NEW_BLOCK_STATS={towers:0,midrise:0,landmarks:0};
 {
  const rng=seeded(44219);
  const lawnTex=groundDetailTex.clone();lawnTex.repeat.set(1,1);lawnTex.needsUpdate=true;
- const lawnMat=new THREE.MeshStandardMaterial({map:lawnTex,color:0x63884a,roughness:.95,metalness:0,envMapIntensity:.2});
+ const lawnMat=new THREE.MeshStandardMaterial({map:lawnTex,color:0x63884a,normalMap:DETAIL_N.foliage,normalScale:new THREE.Vector2(.5,.5),roughness:.95,metalness:0,envMapIntensity:.2});
  const pondMat=new THREE.MeshPhysicalMaterial({color:0x2e7188,roughness:.08,metalness:.12,clearcoat:1,clearcoatRoughness:.04,envMapIntensity:1.5});
  const baseY=CITY_Y+.225;
  for(let ci=3;ci<CITY.cols.length;ci++){
@@ -2466,10 +2534,10 @@ for(let i=2;i<RIVER_N-1;i+=2){
 }
 
 // ===== Trees, shrubs & island vegetation =====
-const barkMat=new THREE.MeshStandardMaterial({color:0x5d4630,roughness:.95,metalness:0,envMapIntensity:.15});barkMat.name='bark';
-const barkGrayMat=new THREE.MeshStandardMaterial({color:0x77695a,roughness:.95,metalness:0,envMapIntensity:.15});barkGrayMat.name='bark-gray';
-const leafMats=[0x4c6b36,0x5c7c3f,0x6b8a47,0x42602f,0x789350,0x557338].map((c,i)=>{const m=new THREE.MeshStandardMaterial({color:c,roughness:.9,metalness:0,envMapIntensity:.22});m.name='leaf-'+i;return m;});
-const leafDarkMats=[0x3a5530,0x466339,0x31492b].map((c,i)=>{const m=new THREE.MeshStandardMaterial({color:c,roughness:.92,metalness:0,envMapIntensity:.2});m.name='leaf-dark-'+i;return m;});
+const barkMat=new THREE.MeshStandardMaterial({color:0x5d4630,normalMap:DETAIL_N.bark,normalScale:new THREE.Vector2(.85,.85),roughness:.95,metalness:0,envMapIntensity:.15});barkMat.name='bark';
+const barkGrayMat=new THREE.MeshStandardMaterial({color:0x77695a,normalMap:DETAIL_N.bark,normalScale:new THREE.Vector2(.75,.75),roughness:.95,metalness:0,envMapIntensity:.15});barkGrayMat.name='bark-gray';
+const leafMats=[0x4c6b36,0x5c7c3f,0x6b8a47,0x42602f,0x789350,0x557338].map((c,i)=>{const m=new THREE.MeshStandardMaterial({color:c,normalMap:DETAIL_N.foliage,normalScale:new THREE.Vector2(.62,.62),roughness:.9,metalness:0,envMapIntensity:.22});m.name='leaf-'+i;return m;});
+const leafDarkMats=[0x3a5530,0x466339,0x31492b].map((c,i)=>{const m=new THREE.MeshStandardMaterial({color:c,normalMap:DETAIL_N.foliage,normalScale:new THREE.Vector2(.58,.58),roughness:.92,metalness:0,envMapIntensity:.2});m.name='leaf-dark-'+i;return m;});
 const treeSpots=[];
 function addBroadleaf(x,z,scale=1,opts={}){
  const y=groundHeight(x,z)-.15;
@@ -2864,17 +2932,27 @@ bakeStatic();
 
 // ===== Vehicle: realistic sports coupe (smooth lofted body, flush greenhouse, detailed alloys & lighting) =====
 const carPaintColors=[0x9e241c,0x17365f,0xc9ccd0,0x14171b,0x8f6f42,0x143c2f];
-const carPaintMats=carPaintColors.map((color,i)=>{const m=new THREE.MeshPhysicalMaterial({color,metalness:.72,roughness:.29,clearcoat:1,clearcoatRoughness:.028,envMapIntensity:1.5,reflectivity:.9});m.name='car-paint-'+i;return m;});
+const carPaintMats=carPaintColors.map((color,i)=>{const m=new THREE.MeshPhysicalMaterial({color,metalness:.72,roughness:.29,clearcoat:1,clearcoatRoughness:.028,envMapIntensity:1.5,reflectivity:.9,normalMap:DETAIL_N.paint,normalScale:new THREE.Vector2(.13,.13),clearcoatNormalMap:DETAIL_N.paint,clearcoatNormalScale:new THREE.Vector2(.08,.08)});m.name='car-paint-'+i;return m;});
 let paintIdx=0,carPaint=carPaintMats[0];
-const carGlassMat=new THREE.MeshPhysicalMaterial({color:0x06090c,metalness:.46,roughness:.035,envMapIntensity:2.35,clearcoat:1,clearcoatRoughness:.02,reflectivity:.95});
+// real tinted automotive glass: dark dielectric base (not metal), crisp clearcoat reflections,
+// slight transparency so the cabin interior reads through the side/rear glass instead of a mirror blob
+const carGlassMat=new THREE.MeshPhysicalMaterial({
+ color:0x0b151c,metalness:0,roughness:.045,clearcoat:1,clearcoatRoughness:.018,
+ ior:1.52,reflectivity:1,specularIntensity:1,envMapIntensity:1.5,
+ transparent:true,opacity:.78,depthWrite:false,side:THREE.FrontSide
+});
 carGlassMat.name='car-glass';
-const pillarMat=new THREE.MeshPhysicalMaterial({color:0x080a0c,metalness:.42,roughness:.12,clearcoat:1,clearcoatRoughness:.04,envMapIntensity:1.75});
+const pillarMat=new THREE.MeshPhysicalMaterial({color:0x080a0c,metalness:.42,roughness:.1,clearcoat:1,clearcoatRoughness:.035,envMapIntensity:1.45});
 pillarMat.name='pillar-gloss';
+const interiorMat=new THREE.MeshStandardMaterial({color:0x14171a,roughness:.82,metalness:.08,envMapIntensity:.45,side:THREE.DoubleSide});interiorMat.name='car-interior';
+const seatMat=new THREE.MeshStandardMaterial({color:0x24262a,normalMap:DETAIL_N.leather,normalScale:new THREE.Vector2(.4,.4),roughness:.68,metalness:.06,envMapIntensity:.55});seatMat.name='car-seat';
+const seatAccentMat=new THREE.MeshStandardMaterial({color:0x7c1f18,roughness:.62,metalness:.08,envMapIntensity:.6});seatAccentMat.name='car-seat-accent';
+const interiorTrimMat=new THREE.MeshStandardMaterial({color:0x3b4046,roughness:.36,metalness:.75,envMapIntensity:1.1});interiorTrimMat.name='car-interior-trim';
 const carTrimMat=new THREE.MeshStandardMaterial({color:0x101316,roughness:.62,metalness:.25,envMapIntensity:.7});carTrimMat.name='car-trim';
 const grilleMat=new THREE.MeshStandardMaterial({color:0x090b0d,roughness:.5,metalness:.55,envMapIntensity:.85});grilleMat.name='grille';
 const carChromeMat=new THREE.MeshStandardMaterial({color:0xdadde0,roughness:.11,metalness:.97,envMapIntensity:1.75});carChromeMat.name='car-chrome';
 const mirrorMat=new THREE.MeshStandardMaterial({color:0xb4bfca,roughness:.04,metalness:1,envMapIntensity:2.0});mirrorMat.name='mirror-glass';
-const tireMat=new THREE.MeshStandardMaterial({color:0x0c0d0e,roughness:.92,metalness:.02});tireMat.name='tire';
+const tireMat=new THREE.MeshStandardMaterial({color:0x0c0d0e,normalMap:DETAIL_N.rubber,normalScale:new THREE.Vector2(.55,.55),roughness:.92,metalness:.02});tireMat.name='tire';
 const rimMat=new THREE.MeshStandardMaterial({color:0x737b83,roughness:.26,metalness:.96,envMapIntensity:1.5});rimMat.name='rim';
 const rimDarkMat=new THREE.MeshStandardMaterial({color:0x15181b,roughness:.44,metalness:.78,envMapIntensity:1.0});rimDarkMat.name='rim-dark';
 const brakeMat=new THREE.MeshStandardMaterial({color:0x6d7278,roughness:.34,metalness:.9,envMapIntensity:1.1});brakeMat.name='brake-disc';
@@ -3063,16 +3141,23 @@ const CABIN_KEYS=[
   const f=clamp((y-yB)/(yT-yB),0,1),hw=mix(wB,wT,Math.pow(f,.82));
   return [hw*xN,y];
  },isMobile?44:72,carGlassMat);
- // painted roof panel hugging the canopy crown
- const roofStations=[];{const rn=isMobile?22:52;for(let i=0;i<=rn;i++)roofStations.push(mix(.29,-.88,i/rn));}
+ // painted roof panel hugging the canopy crown (extends over the cabin, leaving a fastback rear screen)
+ const roofStations=[];{const rn=isMobile?24:56;for(let i=0;i<=rn;i++)roofStations.push(mix(.34,-1.16,i/rn));}
  loftShell(roofStations,(z,k,ringN)=>{
-  const w=crSample(CABIN_KEYS,z,2)+.028,yT=crSample(CABIN_KEYS,z,4);
+  const w=crSample(CABIN_KEYS,z,2)+.030,yT=crSample(CABIN_KEYS,z,4);
   const th=k/ringN*Math.PI*2,c=Math.cos(th),s=Math.sin(th),n=3.0;
   const xN=Math.sign(c)*Math.pow(Math.abs(c),2/n),yN=Math.sign(s)*Math.pow(Math.abs(s),2/n);
   return [w*xN,(yT-.026)+.034*yN];
  },isMobile?36:64,carPaint);
- // shark-fin antenna on the rear of the roof
- addEllipsoid(1,.026,.055,.105,carPaint,0,1.36,-.74);
+ // dark headliner just under the roof skin so the cabin reads solid when looking through the glass
+ const linerStations=[];{const rn=isMobile?14:32;for(let i=0;i<=rn;i++)linerStations.push(mix(.26,-1.08,i/rn));}
+ loftShell(linerStations,(z,k,ringN)=>{
+  const w=Math.max(.1,crSample(CABIN_KEYS,z,2)-.055),yT=crSample(CABIN_KEYS,z,4);
+  const th=k/ringN*Math.PI*2,c=Math.cos(th),s=Math.sin(th),n=3.0;
+  const xN=Math.sign(c)*Math.pow(Math.abs(c),2/n),yN=Math.sign(s)*Math.pow(Math.abs(s),2/n);
+  return [w*xN,(yT-.085)+.024*yN];
+ },isMobile?24:48,interiorMat);
+
  // point on the canopy skin at station z (yN = normalised height) pushed slightly outward
  const canopyEdge=(z,yN,out=.012)=>{
   const wB=crSample(CABIN_KEYS,z,1),wT=crSample(CABIN_KEYS,z,2),yB=crSample(CABIN_KEYS,z,3),yT=crSample(CABIN_KEYS,z,4);
@@ -3088,19 +3173,64 @@ const CABIN_KEYS=[
    const a=aPts[i],b=aPts[i+1];
    addBeam([sx*a[0],a[1],a[2]],[sx*b[0],b[1],b[2]],.046-i*.004,.034,pillarMat);
   }
-  // gloss-black C-pillars sweeping into the rear deck
-  addBeam([sx*.612,1.275,-.74],[sx*.652,1.17,-1.04],.055,.038,pillarMat);
-  addBeam([sx*.652,1.17,-1.04],[sx*.725,.94,-1.58],.058,.042,pillarMat);
+  // gloss-black C-pillars hugging the canopy edge and sweeping into the rear deck
+  const cp=[[-.80,.86],[-1.08,.76],[-1.56,.52]].map(([z,yn])=>canopyEdge(z,yn,.005));
+  addBeam([sx*cp[0][0],cp[0][1],cp[0][2]],[sx*cp[1][0],cp[1][1],cp[1][2]],.05,.034,pillarMat);
+  addBeam([sx*cp[1][0],cp[1][1],cp[1][2]],[sx*cp[2][0],cp[2][1],cp[2][2]],.054,.038,pillarMat);
+  // B-pillar separating the door glass from the quarter window (from beltline up to the roof rail)
+  addBeam([sx*.742,.885,-.02],[sx*.60,1.16,-.06],.048,.034,pillarMat);
+  addBeam([sx*.60,1.16,-.06],[sx*.455,1.268,-.10],.048,.034,pillarMat);
   // beltline chrome trim
   const belt=[[1.02,.857,.755],[.62,.868,.788],[.14,.881,.80],[-.36,.894,.806],[-.86,.908,.812],[-1.32,.916,.814],[-1.56,.916,.792]];
   for(let i=0;i<belt.length-1;i++){
    const a=belt[i],b=belt[i+1];
    addBeam([sx*(a[2]+.016),a[1],a[0]],[sx*(b[2]+.016),b[1],b[0]],.022,.018,carChromeMat);
   }
+  // slim chrome window surround hugging the top edge of the side glass
+  const rail=[[.24,.84],[0,.86],[-.34,.87],[-.68,.87],[-1.00,.88],[-1.30,.88]].map(([z,yn])=>canopyEdge(z,yn,.012));
+  for(let i=0;i<rail.length-1;i++)addBeam([sx*rail[i][0],rail[i][1],rail[i][2]],[sx*rail[i+1][0],rail[i+1][1],rail[i+1][2]],.015,.012,carChromeMat);
  }
  // windshield wipers resting at the cowl
  addBeam([-.56,.874,1.045],[.02,.885,1.02],.016,.014,carTrimMat);
  addBeam([.78,.874,1.045],[.20,.885,1.02],.016,.014,carTrimMat);
+ // ---- cabin interior: dashboard, binnacle, console, steering wheel, sport seats & rear shelf ----
+ addBox(1.40,.095,.30,interiorMat,0,.905,.73,-.10,0,0);
+ addBox(.40,.07,.16,interiorMat,-.36,.985,.63,-.16,0,0);
+ addBox(.21,.105,.028,interiorMat,0,.958,.585,-.22,0,0);
+ addBox(.17,.008,.024,interiorTrimMat,0,.925,.57,-.22,0,0);
+ addBox(.18,.14,.72,interiorMat,0,.875,.08);
+ addBox(.14,.03,.34,seatMat,0,.958,.02);
+ addBox(.03,.012,.62,interiorTrimMat,0,.952,.08);
+ // steering wheel (torus in the XY plane faces the driver), column and hub
+ {
+  const sw=new THREE.TorusGeometry(.142,.017,isMobile?8:12,isMobile?24:40);
+  sw.rotateX(-.34);sw.translate(-.36,.99,.335);addPart(sw,interiorMat);
+  addCyl(.055,.06,.03,isMobile?12:20,interiorMat,-.36,.985,.35,Math.PI/2*.94,0,0);
+  addBeam([-.36,.975,.35],[-.36,.925,.58],.045,.045,interiorMat);
+  for(const a of [0,Math.PI*.5,Math.PI,Math.PI*1.5]){
+   const g=new THREE.BoxGeometry(.20,.024,.018);g.rotateZ(a);g.rotateX(-.34);g.translate(-.36,.99,.335);addPart(g,interiorTrimMat);
+  }
+ }
+ // front bucket seats with accent inserts & headrests (kept below the headliner)
+ for(const sx of [-1,1]){
+  const x=sx*.365;
+  addEllipsoid(1,.245,.075,.265,seatMat,x,.875,-.21);
+  addEllipsoid(1,.235,.075,.22,seatMat,x,.88,.02);
+  addBox(.44,.38,.12,seatMat,x,1.015,-.47,-.17,0,0);
+  addBox(.13,.32,.015,seatAccentMat,x,1.015,-.408,-.17,0,0);
+  addEllipsoid(1,.12,.062,.07,seatMat,x,1.205,-.51);
+  addBox(.05,.16,.05,interiorTrimMat,x*.72,.96,.1);
+ }
+ // rear bench/parcel shelf and door cards
+ addBox(1.30,.10,.46,seatMat,0,.935,-1.08);
+ addBox(1.22,.17,.09,seatMat,0,.935,-1.31,-.28,0,0);
+ for(const sx of [-1,1])addBox(.045,.29,1.05,interiorMat,sx*.68,.985,-.12,-.02,0,0);
+ // rear-view mirror hanging from the windshield header
+ addBeam([0,1.155,.29],[0,1.205,.225],.018,.018,interiorMat);
+ addBox(.19,.058,.022,interiorTrimMat,0,1.115,.268,-.05,0,0);
+ addBox(.168,.045,.012,mirrorMat,0,1.115,.255,-.05,0,0);
+ // interior footwell floor so the dark glass never reveals the road underneath
+ addBox(1.34,.04,1.62,interiorMat,0,.805,-.12);
 }
 
 // ---- wheel arches: sculpted painted lips, dark liners & inner wells ----
@@ -3204,8 +3334,8 @@ for(const sx of [-1,1]){
  for(const fx of [-.48,-.16,.16,.48])addBox(.032,.19,.27,carTrimMat,fx,.325,-2.205);
  // exhaust tips (outer chrome shell with dark recessed bore)
  for(const ex of [-.53,-.40,.40,.53]){
-  addCyl(.047,.052,.16,isMobile?20:32,carChromeMat,ex,.362,-2.25,Math.PI/2,0,0,true);
-  addCyl(.04,.04,.135,isMobile?18:28,carTrimMat,ex,.362,-2.225,Math.PI/2,0,0,false);
+  addCyl(.040,.045,.115,isMobile?20:32,carChromeMat,ex,.355,-2.258,Math.PI/2,0,0,true);
+  addCyl(.034,.034,.10,isMobile?18:28,carTrimMat,ex,.355,-2.245,Math.PI/2,0,0,false);
  }
  // taillight bar + main lamps + corner wraps
  addBox(1.28,.085,.045,carTrimMat,0,.792,-2.30);
@@ -3215,9 +3345,9 @@ for(const sx of [-1,1]){
   addBox(.16,.058,.06,tailMat,sx*.765,.790,-2.205,0,sx*-.52,0);
   addBox(.10,.115,.025,reflectorMat,sx*.74,.42,-2.235,0,sx*-.42,0);
  }
- // ducktail lip spoiler
- addBox(1.26,.036,.17,carPaint,0,.933,-2.155,.17,0,0);
- addBox(1.20,.02,.11,carTrimMat,0,.914,-2.075,.17,0,0);
+ // ducktail lip spoiler blended into the trunk edge
+ addBox(1.24,.030,.13,carPaint,0,.908,-2.135,.14,0,0);
+ addBox(1.18,.018,.10,carTrimMat,0,.892,-2.125,.14,0,0);
  // plate recess, plate & badge
  addBox(.54,.18,.04,carTrimMat,0,.565,-2.315);
  addBox(.44,.135,.025,plateMat,0,.565,-2.342,0,Math.PI,0);
@@ -3233,7 +3363,8 @@ for(const sx of [-1,1]){
 for(const [mat,geos] of carParts){
  const merged=geos.length===1?geos[0]:mergeGeometries(geos,false);
  const mesh=new THREE.Mesh(merged,mat);
- mesh.castShadow=true;mesh.receiveShadow=true;
+ mesh.castShadow=mat!==carGlassMat;mesh.receiveShadow=mat!==carGlassMat;
+ if(mat===carGlassMat){mesh.renderOrder=4;mesh.frustumCulled=false;}
  if(mat===headMat||mat===drlMat||mat===tailMat||mat===plateMat||mat===amberMat||mat===mirrorMat)mesh.castShadow=false;
  tiltGroup.add(mesh);
 }
@@ -3259,10 +3390,10 @@ for(const [sx,wz,front] of [[-1,1.42,true],[1,1.42,true],[-1,-1.40,false],[1,-1.
  {const g=new THREE.CylinderGeometry(.257,.257,.03,isMobile?32:48,1,false);g.rotateZ(Math.PI/2);g.translate(outer-sx*.16,0,0);put(g,rimDarkMat);}
  // machined rim lip
  {const g=new THREE.TorusGeometry(.262,.013,isMobile?10:16,isMobile?40:72);g.rotateY(Math.PI/2);g.translate(outer-sx*.004,0,0);put(g,rimMat);}
- // ten spokes (five twin pairs) sitting flush with the rim face
- for(let i=0;i<5;i++)for(const off of [-.105,.105]){
-  const a=i/5*Math.PI*2+off+Math.PI/2;
-  const g=new THREE.BoxGeometry(.032,.224,.04);
+ // ten slender spokes sitting flush with the rim face
+ for(let i=0;i<10;i++){
+  const a=i/10*Math.PI*2+Math.PI/2;
+  const g=new THREE.BoxGeometry(.024,.224,.036);
   g.translate(0,.145,0);g.rotateX(a);g.translate(outer-sx*.026,0,0);
   put(g,rimMat);
  }
@@ -3275,7 +3406,7 @@ for(const [sx,wz,front] of [[-1,1.42,true],[1,1.42,true],[-1,-1.40,false],[1,-1.
  }
  // brake disc + painted caliper visible between the spokes
  {const g=new THREE.CylinderGeometry(.205,.205,.026,isMobile?36:56);g.rotateZ(Math.PI/2);g.translate(outer-sx*.072,0,0);put(g,brakeMat);}
- {const g=new THREE.BoxGeometry(.05,.17,.088);g.translate(0,.122,0);g.rotateX(2.25);g.translate(outer-sx*.072,0,0);put(g,caliperMat);}
+ {const g=new THREE.BoxGeometry(.042,.15,.075);g.translate(0,.132,0);g.rotateX(2.25);g.translate(outer-sx*.072,0,0);put(g,caliperMat);}
  for(const [mat,geos] of buckets){
   const merged=geos.length===1?geos[0]:mergeGeometries(geos,false);
   const mesh=new THREE.Mesh(merged,mat);
@@ -3308,28 +3439,28 @@ const contactShadowTilt=new THREE.Group();contactShadowTilt.add(contactShadow);c
 // Its cube render target is PMREM-filtered by three.js and assigned only to vehicle materials, so building façades,
 // trees, road signage and the sky visibly slide across the clearcoat as you drive — while world lighting stays on the HDRI.
 const carReflection=(()=>{
- const size=isMobile?32:64;
+ const size=isMobile?48:128;
  const cubeHDR=renderer.capabilities.isWebGL2&&(renderer.extensions.has('EXT_color_buffer_half_float')||renderer.extensions.has('EXT_color_buffer_float'));
  const cubeRT=new THREE.WebGLCubeRenderTarget(size,{
   type:cubeHDR?THREE.HalfFloatType:THREE.UnsignedByteType,generateMipmaps:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter
  });
  cubeRT.texture.name='car-local-reflection';
- const cubeCam=new THREE.CubeCamera(.25,900,cubeRT);
+ const cubeCam=new THREE.CubeCamera(.35,900,cubeRT);
  scene.add(cubeCam);
  const mats=[
-  ...carPaintMats.map(m=>[m,.96]),[carGlassMat,1.12],[pillarMat,1.12],[carChromeMat,1.26],[rimMat,1.18],
-  [rimDarkMat,.95],[brakeMat,.85],[carTrimMat,.82],[grilleMat,.8],[mirrorMat,1.15]
+  ...carPaintMats.map(m=>[m,.92]),[carGlassMat,.92],[pillarMat,1.0],[carChromeMat,1.12],[rimMat,1.08],
+  [rimDarkMat,.92],[brakeMat,.85],[carTrimMat,.82],[grilleMat,.8],[mirrorMat,1.05]
  ];
  for(const [m,k] of mats){m.userData.envBase=m.envMapIntensity;m.envMap=cubeRT.texture;m.envMapIntensity=m.userData.envBase*k;m.needsUpdate=true;}
- const interval=isMobile?1.05:.38;
+ const interval=isMobile?.85:.26;
  let lastT=-99,force=true,captures=0;
  const lastPos=new THREE.Vector3(1e9,0,1e9);
  function update(time){
   if(!force&&time-lastT<interval)return false;
   const dx=car.x-lastPos.x,dz=car.z-lastPos.z;
-  if(!force&&dx*dx+dz*dz<2.2&&time-lastT<1.7)return false;
+  if(!force&&dx*dx+dz*dz<1.0&&time-lastT<1.35)return false;
   lastT=time;force=false;captures++;lastPos.set(car.x,car.y,car.z);
-  cubeCam.position.set(car.x,car.y+.92,car.z);
+  cubeCam.position.set(car.x,car.y+1.02,car.z);
   const prevVis=carRoot.visible;carRoot.visible=false;
   const prevShadow=renderer.shadowMap.autoUpdate;renderer.shadowMap.autoUpdate=false;
   const prevTarget=renderer.getRenderTarget(),prevFace=renderer.getActiveCubeFace(),prevMip=renderer.getActiveMipmapLevel();
@@ -3512,7 +3643,8 @@ const car={
  x:START.x,z:START.z,y:startSurf.y,yaw:Math.atan2(START.tx,START.tz),
  vx:0,vz:0,yawRate:0,speedF:0,speedR:0,slip:0,slipF:0,slipR:0,slipAngle:0,
  steer:0,steerAngle:0,wheelSpin:0,wheelSpinR:0,rearWheelSpeed:0,
- pitch:0,roll:0,pitchDyn:0,rollDyn:0,pitchVel:0,rollVel:0,bounce:0,bounceVel:0,
+ pitch:0,roll:0,pitchDyn:0,rollDyn:0,pitchVel:0,rollVel:0,bounce:0,bounceVel:0,yVel:0,prevAvgH:undefined,terrainVy:0,
+ terrainRumble:0,wheelImpact:0,
  shake:0,onRoad:true,offRoad:false,onDirt:false,onGrass:false,onSand:false,
  throttle:0,brake:0,handbrake:0,rpm:900,gear:1,shiftTimer:0,
  aLong:0,aLat:0,wheelSlip:0,driftAmount:0,brakeHard:0,hitTimer:0,
@@ -3693,9 +3825,9 @@ function unlockAudio(){
 function buildAudio(ctx){
  const noiseBuf=makeNoiseBuffer(ctx,4);
  const A=audio={noiseBuf,nextBird:.8,nextGull:1.8};
- const master=ctx.createGain();master.gain.value=.9;
+ const master=ctx.createGain();master.gain.value=1.0;
  const comp=ctx.createDynamicsCompressor();
- comp.threshold.value=-16;comp.knee.value=16;comp.ratio.value=5;comp.attack.value=.008;comp.release.value=.22;
+ comp.threshold.value=-18;comp.knee.value=18;comp.ratio.value=5.5;comp.attack.value=.004;comp.release.value=.2;
  master.connect(comp);comp.connect(ctx.destination);
  A.master=master;
  const sfx=ctx.createGain();sfx.gain.value=1;sfx.connect(master);A.sfx=sfx;
@@ -3727,6 +3859,7 @@ function buildAudio(ctx){
  A.gravel=noiseChain(amb,[['bandpass',950,.55],['highpass',300]]);
  A.skid=noiseChain(amb,[['bandpass',1200,6],['highpass',600]]);
  A.rush=noiseChain(amb,[['highpass',650,.4],['lowpass',2800,.4]]);
+ A.rumble=noiseChain(amb,[['lowpass',150,.7],['highpass',32]],[[.17,.42],[.29,.2]]);
  // --- engine: high-revving flat-plane sports exhaust ---
  // Detuned saw stack + sub-octave triangle + upper harmonic buzz pushed through an asymmetric soft clipper,
  // then shaped by a low body peak, a throttle-driven metallic rasp peak and a rev-dependent low-pass.
@@ -3776,7 +3909,12 @@ function buildAudio(ctx){
  const inF=ctx.createBiquadFilter();inF.type='bandpass';inF.frequency.value=460;inF.Q.value=.8;
  const inG=ctx.createGain();inG.gain.value=0;
  inSrc.connect(inF);inF.connect(inG);inG.connect(engGain);inSrc.start(0,2.1);
- A.eng={body:engBody,rasp:engRasp,exF,exAM,exAMOsc,exG,inF,inG,lastThr:0,lastBov:-99,nextCrackle:0};
+ // upper exhaust/induction roar layer: adds the hard-edged sports-car bark on throttle
+ const hiSrc=ctx.createBufferSource();hiSrc.buffer=noiseBuf;hiSrc.loop=true;
+ const hiF=ctx.createBiquadFilter();hiF.type='bandpass';hiF.frequency.value=1500;hiF.Q.value=.65;
+ const hiG=ctx.createGain();hiG.gain.value=0;
+ hiSrc.connect(hiF);hiF.connect(hiG);hiG.connect(engGain);hiSrc.start(0,2.9);
+ A.eng={body:engBody,rasp:engRasp,exF,exAM,exAMOsc,exG,inF,inG,hiF,hiG,vib,vibAmt,lastThr:0,lastBov:-99,nextCrackle:0};
  oscA.start();oscB.start();oscC.start();oscD.start();
  // --- bird / gull bus with a light forest echo ---
  const birdBus=ctx.createGain();birdBus.gain.value=.55;
@@ -3851,11 +3989,40 @@ function playBlowOff(){
   }
  }catch(e){}
 }
+function playGearShiftSound(up=true){
+ if(!audioCtx||!audio||!soundOn||paused)return;
+ try{
+  const t=audioCtx.currentTime;
+  // mechanical thunk from the transmission + brief exhaust cut bark
+  const o=audioCtx.createOscillator(),og=audioCtx.createGain();
+  o.type='triangle';o.frequency.setValueAtTime(up?155:120,t);o.frequency.exponentialRampToValueAtTime(48,t+.09);
+  og.gain.setValueAtTime(.0001,t);og.gain.exponentialRampToValueAtTime(.14,t+.008);og.gain.exponentialRampToValueAtTime(.0001,t+.14);
+  o.connect(og);og.connect(audio.sfx);o.start(t);o.stop(t+.16);
+  const src=audioCtx.createBufferSource();src.buffer=audio.noiseBuf;src.loop=true;
+  const bp=audioCtx.createBiquadFilter();bp.type='bandpass';bp.frequency.setValueAtTime(up?1700:1250,t);bp.Q.value=2.2;
+  const g=audioCtx.createGain();g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.075,t+.006);g.gain.exponentialRampToValueAtTime(.0001,t+.075);
+  src.connect(bp);bp.connect(g);g.connect(audio.sfx);src.start(t,Math.random()*2);src.stop(t+.1);
+ }catch(e){}
+}
+function playSuspensionThump(strength=1,surface='asphalt'){
+ if(!audioCtx||!audio||!soundOn||paused)return;
+ try{
+  const t=audioCtx.currentTime,p=clamp(strength,.12,1.5),soft=(surface==='sand'||surface==='grass'||surface==='dirt');
+  const o=audioCtx.createOscillator(),og=audioCtx.createGain();
+  o.type='sine';o.frequency.setValueAtTime(soft?74:96,t);o.frequency.exponentialRampToValueAtTime(soft?34:40,t+.16);
+  og.gain.setValueAtTime(.0001,t);og.gain.exponentialRampToValueAtTime((soft?.13:.16)*p,t+.008);og.gain.exponentialRampToValueAtTime(.0001,t+.2);
+  o.connect(og);og.connect(audio.sfx);o.start(t);o.stop(t+.22);
+  const src=audioCtx.createBufferSource();src.buffer=audio.noiseBuf;src.loop=true;
+  const lp=audioCtx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=soft?280:520;lp.Q.value=.8;
+  const g=audioCtx.createGain();g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime((soft?.10:.075)*p,t+.006);g.gain.exponentialRampToValueAtTime(.0001,t+.12);
+  src.connect(lp);lp.connect(g);g.connect(audio.sfx);src.start(t,Math.random()*2.5);src.stop(t+.16);
+ }catch(e){}
+}
 function updateAudio(dt=0){
  if(!audioCtx||!audio||!oscA||!engGain||!engFilter)return;
  const t=audioCtx.currentTime;
  const on=soundOn&&!paused;
- audio.master.gain.setTargetAtTime(on?.9:0,t,.12);
+ audio.master.gain.setTargetAtTime(on?1.0:0,t,.12);
  if(!on)return;
  const spd=Math.hypot(car.vx,car.vz),spdN=clamp(spd/62,0,1);
  // engine note follows rpm: deep, rich luxury-sport V8 — weighty low-mid growl with a refined top-end
@@ -3866,21 +4033,23 @@ function updateAudio(dt=0){
  oscB.frequency.setTargetAtTime(f*1.0055,t,.03);
  oscC.frequency.setTargetAtTime(Math.max(31,f*.5),t,.032);
  if(oscD)oscD.frequency.setTargetAtTime(f*2.004+spd*.12,t,.034);
- engFilter.frequency.setTargetAtTime((230+rpm*.14+thr*980+spd*7)*(shiftCut?.42:1),t,.05);
+ engFilter.frequency.setTargetAtTime((260+rpm*.16+thr*1250+spd*8)*(shiftCut?.44:1),t,.045);
  if(audio.eng){
   const E=audio.eng;
-  E.body.frequency.setTargetAtTime(115+rpm*.017,t,.075);
-  E.body.gain.setTargetAtTime(4.4+rpmN*1.5+thr*1.3,t,.075);
-  E.rasp.frequency.setTargetAtTime(430+rpm*.14+thr*280,t,.07);
-  E.rasp.gain.setTargetAtTime(1.9+rpmN*2.0+thr*2.8,t,.08);
-  E.exF.frequency.setTargetAtTime(62+rpm*.034+thr*48,t,.055);
-  E.exAMOsc.frequency.setTargetAtTime(Math.max(24,f*.5),t,.045);
-  E.exG.gain.setTargetAtTime((.24+rpmN*.38+thr*.24)*cut,t,.055);
-  E.inF.frequency.setTargetAtTime(290+rpm*.125+thr*250,t,.055);
-  E.inG.gain.setTargetAtTime(thr*(.022+.062*rpmN)*cut,t,.06);
+  E.body.frequency.setTargetAtTime(110+rpm*.017+thr*25,t,.06);
+  E.body.gain.setTargetAtTime(4.8+rpmN*1.8+thr*1.6,t,.06);
+  E.rasp.frequency.setTargetAtTime(420+rpm*.15+thr*340,t,.06);
+  E.rasp.gain.setTargetAtTime(2.1+rpmN*2.3+thr*3.2,t,.07);
+  E.exF.frequency.setTargetAtTime(60+rpm*.036+thr*55,t,.05);
+  E.exAMOsc.frequency.setTargetAtTime(Math.max(24,f*.5),t,.04);
+  E.exG.gain.setTargetAtTime((.28+rpmN*.42+thr*.28)*cut,t,.05);
+  E.inF.frequency.setTargetAtTime(300+rpm*.13+thr*280,t,.05);
+  E.inG.gain.setTargetAtTime((.025+thr*(.085+.095*rpmN))*cut,t,.055);
+  if(E.hiF){E.hiF.frequency.setTargetAtTime(950+rpm*.18+thr*700,t,.055);E.hiG.gain.setTargetAtTime((thr*.075+rpmN*.03)*(shiftCut?.25:1),t,.055);}
+  if(E.vibAmt)E.vibAmt.gain.setTargetAtTime(2.0+(1-rpmN)*2.6+thr*1.1,t,.12);
  }
- const eGain=(.027+rpmN*.024+thr*(.042+.026*rpmN)+spdN*.009)*cut;
- engGain.gain.setTargetAtTime(eGain,t,.05);
+ const eGain=(.06+rpmN*.06+thr*(.10+.085*rpmN)+spdN*.022)*cut;
+ engGain.gain.setTargetAtTime(eGain,t,.04);
  // lift-off turbo blow-off and overrun crackles from the sport exhaust
  if(dt>0&&audio.eng){
   const E=audio.eng;
@@ -3917,13 +4086,18 @@ function updateAudio(dt=0){
  const off=(st==='grass'||st==='sand'||st==='dirt')?1:0;
  const sand=st==='sand'?1:0,grass=st==='grass'?1:0;
  audio.tyre.filters[0].frequency.setTargetAtTime(240+spd*17+off*120-sand*90,t,.08);
- set(audio.tyre,spdN*(off?.072:.042)*(1-.35*spdN),.08);
- set(audio.gravel,spdN*(off?(sand?.125:(grass?.052:.09)):.006),.1);
+ set(audio.tyre,spdN*(off?.105:.062)*(1-.25*spdN),.08);
+ set(audio.gravel,spdN*(off?(sand?.18:(grass?.085:.13)):.012),.09);
  if(audio.gravel&&audio.gravel.filters[0])audio.gravel.filters[0].frequency.setTargetAtTime(sand?360:grass?780:960,t,.1);
  const skidAmt=clamp((car.driftAmount||0)*.85+(car.wheelSlip||0)*.35+(car.brakeHard?.3:0),0,1)*clamp(spd/9,0,1)*(off?(sand?.12:(grass?.2:.6)):1);
- set(audio.skid,.14*skidAmt,.06);
+ set(audio.skid,.20*skidAmt,.05);
  audio.skid.filters[0].frequency.setTargetAtTime(950+Math.min(520,spd*9),t,.1);
- set(audio.rush,.17*spdN*spdN+.015*spdN,.15);
+ set(audio.rush,.26*spdN*spdN+.022*spdN,.14);
+ if(audio.rumble){
+  const terr=clamp(car.terrainRumble||0,0,1.4);
+  set(audio.rumble,clamp((off?.14:.015)*spdN+terr*.24*(.3+spdN),0,.5),.07);
+  if(audio.rumble.filters[0])audio.rumble.filters[0].frequency.setTargetAtTime(off?(sand?110:150):90,t,.1);
+ }
  // wildlife scheduling (nature birds inland, gulls along the coast)
  if(dt>0){
   if(t>=audio.nextBird){
@@ -3978,7 +4152,10 @@ function resetCar(quiet=false){
  car.onRoad=true;car.offRoad=false;car.onDirt=false;car.onGrass=false;car.onSand=false;
  car.vx=car.vz=car.yawRate=car.speedF=car.speedR=car.slip=car.slipF=car.slipR=car.slipAngle=0;
  car.steer=car.steerAngle=car.wheelSpin=car.wheelSpinR=car.rearWheelSpeed=0;
- car.pitch=car.roll=car.pitchDyn=car.rollDyn=car.pitchVel=car.rollVel=car.bounce=car.bounceVel=0;
+ car.pitch=car.roll=car.pitchDyn=car.rollDyn=car.pitchVel=car.rollVel=car.bounce=car.bounceVel=car.yVel=0;
+ car.prevAvgH=undefined;car.terrainVy=0;
+ car.terrainRumble=car.wheelImpact=0;
+ for(const w of wheels){w.travel=w.travelVel=w.vib=w.phase=0;w.lastRel=undefined;w.lastGroundY=undefined;}
  car.shake=0;car.throttle=car.brake=car.handbrake=0;car.rpm=900;car.gear=1;car.shiftTimer=0;car.hitTimer=0;
  car.aLong=car.aLat=car.wheelSlip=car.driftAmount=car.brakeHard=0;
  car.absActive=car.tcsActive=false;car.absPhase=0;car.sinkage=0;car.slopeF=car.slopeR=0;car.slopeGrip=1;car.revTimer=0;
@@ -4141,7 +4318,8 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  const slopeMag=Math.hypot(slopeF,slopeR);
  const offRoadNow=!surf.onRoad&&!surf.slab;
  const steep=clamp((slopeMag-.16)/.78,0,1);
- const slopeGrip=1-(offRoadNow?.32:.15)*steep;
+ // loose hillsides still shed a little grip, but enough tread remains to climb canyon trails without sliding off
+ const slopeGrip=1-(offRoadNow?.20:.10)*steep;
  const mu=ginfo.mu*slopeGrip;
  car.slopeGrip=slopeGrip;
  // Slight front-biased understeer balance (front axle steers, rear axle puts power down).
@@ -4304,8 +4482,8 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  car.aLong+=(FxTotal/VEH.mass-car.aLong)*Math.min(1,h*7);
  car.aLat+=(FyTotal/VEH.mass-car.aLat)*Math.min(1,h*9);
  car.brakeHard=brakeIn>.7&&aspeed>6?1:0;
- // static friction holds a parked car on gentle grades, brakes/handbrake hold it on steeper ones
- if(Math.hypot(vf,vl)<.35&&!driveIn&&(brakeIn>.05||handbrake||slopeMag<.07)){vf=0;vl=0;car.yawRate*=.55;}
+ // static friction / driveline hold a parked car on moderate grades; brakes or handbrake hold it on steep ones
+ if(Math.hypot(vf,vl)<.35&&!driveIn&&(brakeIn>.05||handbrake||slopeMag<.34)){vf=0;vl=0;car.yawRate*=.55;}
  vf=clamp(vf,-VEH.maxReverse-.5,VEH.maxSpeed+1.5);
  car.yaw+=car.yawRate*h;
  fx=Math.sin(car.yaw);fz=Math.cos(car.yaw);rx=Math.cos(car.yaw);rz=-Math.sin(car.yaw);
@@ -4489,7 +4667,7 @@ function springStep(val,vel,target,k,c,h){
  vel+=((target-val)*k-vel*c)*h;
  return [val+vel*h,vel];
 }
-let prevGearSm=1,prevThrSm=0,exhaustAcc=0,popCooldown=-99,lastSurfaceToast=-99;
+let prevGearSm=1,prevThrSm=0,exhaustAcc=0,popCooldown=-99,lastSurfaceToast=-99,lastSuspensionThump=-99;
 function playBackfireSound(power=1,rpm=0){
  if(!audioCtx||!audio||!soundOn||paused)return;
  try{
@@ -4545,78 +4723,140 @@ function updateVehicle(dt,time){
  const h=dt/substeps;
  for(let s=0;s<substeps;s++)stepVehicle(h,thr,brk,driftKey,steerIn);
  if(stepImpact>7&&time-lastCrashToast>4500){lastCrashToast=time;showToast('انتبه للطريق!',1500);}
- // vertical placement & terrain attitude: sample all four tyre contact patches
+ // vertical placement & terrain attitude: sample all four tyre contact patches on the car's tilted terrain plane.
+ // Sampling the actual contact patches (rather than fixed horizontal offsets) keeps every wheel planted on steep
+ // canyon roads and hillsides, where the contact points move inward along the slope.
  const surf=surfaceInfo(car.x,car.z,car.y);
  const fx=Math.sin(car.yaw),fz=Math.cos(car.yaw),rx=Math.cos(car.yaw),rz=-Math.sin(car.yaw);
- const hFL=surfaceInfo(car.x+fx*WHEEL_FRONT_Z-rx*WHEEL_TRACK_HALF,car.z+fz*WHEEL_FRONT_Z-rz*WHEEL_TRACK_HALF,car.y).y;
- const hFR=surfaceInfo(car.x+fx*WHEEL_FRONT_Z+rx*WHEEL_TRACK_HALF,car.z+fz*WHEEL_FRONT_Z+rz*WHEEL_TRACK_HALF,car.y).y;
- const hRL=surfaceInfo(car.x+fx*WHEEL_REAR_Z-rx*WHEEL_TRACK_HALF,car.z+fz*WHEEL_REAR_Z-rz*WHEEL_TRACK_HALF,car.y).y;
- const hRR=surfaceInfo(car.x+fx*WHEEL_REAR_Z+rx*WHEEL_TRACK_HALF,car.z+fz*WHEEL_REAR_Z+rz*WHEEL_TRACK_HALF,car.y).y;
+ const cp0=Math.cos(car.pitch),sp0=Math.sin(car.pitch),cr0=Math.cos(car.roll),sr0=Math.sin(car.roll);
+ const contactY=(w)=>{
+  const x=w.localX,z=w.localZ;
+  const lx=cr0*x,lz=sp0*sr0*x+cp0*z;
+  return surfaceInfo(car.x+fx*lz+rx*lx,car.z+fz*lz+rz*lx,car.y).y;
+ };
+ const hFL=contactY(wheels[0]),hFR=contactY(wheels[1]),hRL=contactY(wheels[2]),hRR=contactY(wheels[3]);
  const avgH=(hFL+hFR+hRL+hRR)*.25;
- car.y+=(avgH-car.y)*Math.min(1,dt*16);
+ // sprung body heave: follow the average contact plane with terrain-velocity feed-forward so long climbs
+ // do not leave the chassis lagging below the road, while crests, kerbs and landings still move it on its springs
+ if(car.prevAvgH===undefined){car.prevAvgH=avgH;car.terrainVy=0;}
+ const rawTerrainVy=dt>1e-5?clamp((avgH-car.prevAvgH)/dt,-24,24):0;
+ car.prevAvgH=avgH;
+ car.terrainVy+=(rawTerrainVy-car.terrainVy)*Math.min(1,dt*14);
+ car.yVel+=((avgH-car.y)*230-(car.yVel-car.terrainVy)*30)*dt;
+ car.y+=car.yVel*dt;
+ if(car.y<avgH-.13){car.y=avgH-.13;if(car.yVel<0)car.yVel=0;}
+ if(car.y>avgH+.13){car.y=avgH+.13;if(car.yVel>0)car.yVel=0;}
  // terrain gradients along +forward / +right feed gravity, traction loss and the HUD next frame
- const rawSlopeF=((hFL+hFR)-(hRL+hRR))/(2*2.82);
- const rawSlopeR=((hFR+hRR)-(hFL+hRL))/(2*(WHEEL_TRACK_HALF*2));
- const slopeBlend=Math.min(1,dt*15);
- car.slopeF+=(clamp(rawSlopeF,-1.15,1.15)-car.slopeF)*slopeBlend;
- car.slopeR+=(clamp(rawSlopeR,-1.15,1.15)-car.slopeR)*slopeBlend;
+ const cpC=Math.max(.45,cp0),crC=Math.max(.45,cr0);
+ const rawSlopeF=((hFL+hFR)-(hRL+hRR))/(2*cpC*(WHEEL_FRONT_Z-WHEEL_REAR_Z));
+ const rawSlopeR=((hFR+hRR)-(hFL+hRL))/(2*crC*(WHEEL_TRACK_HALF*2));
+ const slopeBlend=Math.min(1,dt*16);
+ car.slopeF+=(clamp(rawSlopeF,-1.25,1.25)-car.slopeF)*slopeBlend;
+ car.slopeR+=(clamp(rawSlopeR,-1.25,1.25)-car.slopeR)*slopeBlend;
  // GTA-style hillside stance: the body tracks the actual slope plane, with enough range for LA's canyons
- const pitchT=clamp(-Math.atan2((hFL+hFR)*.5-(hRL+hRR)*.5,2.82),-.36,.36);
- const rollT=clamp(Math.atan2((hFR+hRR)*.5-(hFL+hRL)*.5,WHEEL_TRACK_HALF*2),-.33,.33);
- car.pitch+=(pitchT-car.pitch)*Math.min(1,dt*12);
- car.roll+=(rollT-car.roll)*Math.min(1,dt*12);
+ const pitchT=clamp(-Math.atan2((hFL+hFR)*.5-(hRL+hRR)*.5,cpC*(WHEEL_FRONT_Z-WHEEL_REAR_Z)),-.90,.90);
+ const rollT=clamp(Math.atan2((hFR+hRR)*.5-(hFL+hRL)*.5,crC*(WHEEL_TRACK_HALF*2)),-.70,.70);
+ car.pitch+=(pitchT-car.pitch)*Math.min(1,dt*16);
+ car.roll+=(rollT-car.roll)*Math.min(1,dt*16);
  // spring-damper body motion: throttle squat, brake dive, cornering roll and surface bounce.
  // Kept tight and sports-car stiff so the body leans without the fenders ever dropping onto the tyres.
  const rollTarget=clamp(car.aLat*.0050,-.044,.044);
  const pitchTarget=clamp(-car.aLong*.0040,-.028,.028);
  [car.rollDyn,car.rollVel]=springStep(car.rollDyn,car.rollVel,rollTarget,118,18,dt);
  [car.pitchDyn,car.pitchVel]=springStep(car.pitchDyn,car.pitchVel,pitchTarget,108,17,dt);
- // gear-change jolt through the driveline
- if(car.gear!==prevGearSm&&car.gear>0)car.bounceVel-=clamp(Math.abs(car.rpm/7400-.55)*.09+.035,.03,.1);
  const spd=Math.hypot(car.vx,car.vz),aspeed=Math.abs(car.speedF);
  const ginfo=surfaceGrip(surf,car.x,car.z);
  const pavedSurf=surf.onRoad&&!surf.dirt;
- if(car.offRoad||car.onDirt){
-  const rough=Math.min(1,spd/22)*(car.onDirt?.42:(ginfo.type==='sand'?.75:1));
-  const t=time*47+car.x*3.1+car.z*2.7;
-  car.bounceVel+=(Math.sin(t)*.55+Math.sin(t*1.9+1.3)*.32)*rough*dt*8.5;
-  car.shake=Math.max(car.shake,rough*.035);
- }else if(pavedSurf&&spd>14){
-  // faint chassis tremble from road texture; bridge expansion joints read a little firmer
-  const hv=clamp((spd-14)/46,0,1)*(ginfo.type==='bridge'?.9:.4);
-  car.bounceVel+=Math.sin(time*43+car.x*1.7+car.z*1.3)*hv*dt*2.6;
+ const loose=car.offRoad||car.onDirt;
+ // gear-change jolt through the driveline + mechanical shift clunk
+ if(car.gear!==prevGearSm&&car.gear>0){
+  car.bounceVel-=clamp(Math.abs(car.rpm/7400-.55)*.09+.035,.03,.1);
+  if(typeof playGearShiftSound==='function')playGearShiftSound(car.gear>prevGearSm);
  }
- if(car.absActive&&spd>4){car.bounceVel+=Math.sin(time*54)*dt*1.4*clamp(spd/25,0,1);car.shake=Math.max(car.shake,.055);}
+ // per-wheel suspension: the wheel carriers follow the terrain plane, then each corner adds independent
+ // spring-damper travel over its own patch, distance-driven micro-relief chatter (so bumps sweep past with speed
+ // instead of buzzing in place), bridge expansion joints, wheelspin/ABS judder and landing impulses.
+ wheelRoot.rotation.set(car.pitch,0,car.roll);
+ const cp1=Math.cos(car.pitch),sp1=Math.sin(car.pitch),cr1=Math.cos(car.roll),sr1=Math.sin(car.roll);
+ // row 1 of Rx(pitch)*Rz(roll): world-y contribution of local (x, y, z)
+ const e1=cp1*sr1,e5=Math.max(.45,cp1*cr1),e9=-sp1;
+ const wheelH=[hFL,hFR,hRL,hRR];
+ const roughClass=car.onSand?1.15:car.onDirt?.78:(car.onGrass?.9:0);
+ let rumbleTarget=0,impactStrength=0,maxJoint=0;
+ for(let wi=0;wi<wheels.length;wi++){
+  const w=wheels[wi],h=wheelH[wi];
+  // suspension travel measured along the car's local vertical keeps the tyre contact patch on the ground plane
+  const planeOff=((h-car.y)-e1*w.localX-e9*w.localZ)/e5;
+  const targetOff=clamp(planeOff,-.16,.105);
+  w.travelVel=(w.travelVel||0)+((targetOff-w.travel)*340-(w.travelVel||0)*33)*dt;
+  w.travel=clamp(w.travel+(w.travelVel||0)*dt,-.18,.115);
+  // rising/falling contact relative to the chassis plane → bump/kerb impulse
+  const rel=h-avgH;
+  let jump=0;
+  if(w.lastRel!==undefined)jump=rel-w.lastRel;
+  w.lastRel=rel;
+  // deterministic micro-relief that travels under the tyre as the car moves
+  w.phase=(w.phase||0)+spd*dt;
+  const px=w.localX+car.x*.73,pz=w.localZ+car.z*.61;
+  const micro=Math.sin(w.phase*5.7+px*3.1+pz*1.7)*.55+Math.sin(w.phase*11.9-px*2.3+pz*4.1+wi*1.6)*.32+Math.sin(w.phase*23.3+wi*2.4+car.x*1.1)*.13;
+  const chatterAmp=loose?clamp(spd/11,0,1.5)*(.0075+.012*roughClass):clamp((spd-4)/35,0,1)*(ginfo.type==='bridge'?.0034:.0017);
+  let bumpVis=micro*chatterAmp;
+  // bridge expansion joints: periodic sharp thump every ~6.5 m
+  let jointHit=0;
+  if(ginfo.type==='bridge'&&spd>2){
+   const jd=(((w.phase+wi*1.63)%6.5)+6.5)%6.5/6.5;
+   jointHit=Math.exp(-jd*jd*150)*clamp(spd/26,0,1);
+   bumpVis+=jointHit*.016;
+  }
+  maxJoint=Math.max(maxJoint,jointHit);
+  if(loose)rumbleTarget=Math.max(rumbleTarget,clamp(spd/14,0,1.2)*clamp(.45+.4*roughClass,0,1.2));
+  else rumbleTarget=Math.max(rumbleTarget,clamp((spd-12)/50,0,1)*(ginfo.type==='bridge'?.5:.16));
+  // wheelspin / ABS judder
+  const judderAmp=clamp(Math.max(car.wheelSlip||0,car.absActive?.75:0),0,1.4);
+  const judder=(spd>2&&(car.wheelSlip>.25||car.absActive))?Math.sin(w.phase*17.5+wi*2.3)*.007*judderAmp:0;
+  const vis=clamp(w.travel+bumpVis+judder,-.18,.115);
+  w.vib=vis;w.contact=Math.abs(planeOff-w.travel)<.10;
+  w.steer.position.y=w.restY+vis;
+  const hit=Math.max(0,jump*1.25)+jointHit*.02;
+  if(hit>impactStrength)impactStrength=hit;
+ }
+ // suspension bottom-out / landing while the sprung body is still catching up with a rise
+ if(avgH-car.y>.045&&car.yVel<-.2)impactStrength=Math.max(impactStrength,(avgH-car.y)*.55);
+ if(impactStrength>.006&&spd>1.2){
+  car.bounceVel=clamp(car.bounceVel-impactStrength*3.2,-1.9,1.9);
+  car.shake=Math.max(car.shake,clamp(impactStrength*2.4,0,.16));
+  if(impactStrength>.016&&time-lastSuspensionThump>.1){
+   lastSuspensionThump=time;
+   if(typeof playSuspensionThump==='function')playSuspensionThump(clamp(impactStrength*12,.25,1.1),ginfo.type);
+  }
+ }else if(maxJoint>.35&&spd>3&&time-lastSuspensionThump>.1){
+  lastSuspensionThump=time;car.bounceVel-=maxJoint*.32;car.shake=Math.max(car.shake,maxJoint*.05);
+  if(typeof playSuspensionThump==='function')playSuspensionThump(.35,ginfo.type);
+ }
+ car.wheelImpact+=(impactStrength-car.wheelImpact)*Math.min(1,dt*18);
+ car.terrainRumble+=(rumbleTarget-car.terrainRumble)*Math.min(1,dt*8);
+ if(loose){
+  const rough=clamp(spd/18,0,1)*(car.onDirt?.6:car.onSand?.9:.85);
+  const t=time*47+car.x*3.1+car.z*2.7;
+  car.bounceVel+=(Math.sin(t)*.55+Math.sin(t*1.9+1.3)*.32)*rough*dt*10.5;
+  car.shake=Math.max(car.shake,rough*.045);
+ }else if(pavedSurf&&spd>10){
+  // faint chassis tremble from road texture; bridge expansion joints read a little firmer
+  const hv=clamp((spd-10)/44,0,1)*(ginfo.type==='bridge'?.95:.42);
+  car.bounceVel+=Math.sin(time*43+car.x*1.7+car.z*1.3)*hv*dt*3.3;
+  car.shake=Math.max(car.shake,hv*.014);
+ }
+ if(car.absActive&&spd>4){car.bounceVel+=Math.sin(time*54)*dt*1.5*clamp(spd/25,0,1);car.shake=Math.max(car.shake,.06);}
  [car.bounce,car.bounceVel]=springStep(car.bounce,car.bounceVel,0,158,17.5,dt);
  car.bounce=clamp(car.bounce,-.075,.075);
- // per-wheel suspension: the axle plane follows the terrain attitude, then each spring absorbs
- // the residual crest/dip at its own contact patch (kept inside the wheel arches when compressed)
- wheelRoot.rotation.x=car.pitch;wheelRoot.rotation.z=car.roll;
- const wheelH=[hFL,hFR,hRL,hRR];
- // rough-ground / driveline chatter amplitude: dirt & sand buzz the wheels, asphalt only whispers
- const wheelRough=car.offRoad?clamp(spd/18,0,1)*(car.onSand?.95:car.onDirt?.7:.85):(car.onDirt?.55:clamp((spd-16)/42,0,1)*.24);
- for(let wi=0;wi<wheels.length;wi++){
-  const w=wheels[wi];
-  const planeY=w.localX*Math.sin(car.roll)-w.localZ*Math.sin(car.pitch);
-  const target=clamp(wheelH[wi]-car.y-planeY,-.17,.022);
-  w.travel+=(target-w.travel)*Math.min(1,dt*18);
-  // per-wheel high-frequency shiver: terrain chatter + wheelspin/ABS judder + faint idle tick
-  const ph=wi*1.87+car.x*.37+car.z*.29;
-  const chatter=(Math.sin(time*68+ph)+.45*Math.sin(time*103+ph*1.7))*wheelRough*.014;
-  const judderAmp=clamp(Math.max(car.wheelSlip||0,car.absActive?.75:0),0,1.4);
-  const judder=(spd>2&&(car.wheelSlip>.25||car.absActive))?Math.sin(time*84+ph*2.3)*.007*judderAmp:0;
-  const vib=clamp(chatter+judder,-.032,.032);
-  w.vib=(w.vib||0)+(vib-(w.vib||0))*Math.min(1,dt*38);
-  w.steer.position.y=w.restY+w.travel+w.vib;
- }
  // contact shadow softens as the body lifts on its springs and lies flat on the slope
  contactShadowMat.opacity=clamp(.7+car.bounce*1.4,.5,.82);
  contactShadowTilt.rotation.x=car.pitch;contactShadowTilt.rotation.z=car.roll;
  // apply transforms — dynamic lean stays tight so the arches always clear the tyres
  carRoot.position.set(car.x,car.y,car.z);carRoot.rotation.y=car.yaw;
  tiltGroup.position.y=clamp(car.bounce*.55,-.018,.018);
- tiltGroup.rotation.x=clamp(car.pitch+car.pitchDyn,-.405,.405);
- tiltGroup.rotation.z=clamp(car.roll+car.rollDyn,-.372,.372);
+ tiltGroup.rotation.x=clamp(car.pitch+car.pitchDyn,-.94,.94);
+ tiltGroup.rotation.z=clamp(car.roll+car.rollDyn,-.74,.74);
  // brake / handbrake lamps brighten with pressure (ABS adds a faint shimmer)
  tailMat.emissiveIntensity=1.35+((car.brake||car.handbrake)?1.75:0)+(car.absActive?.3*Math.abs(Math.sin(time*44)):0);
  // wheels: front roll with road speed, rear roll with drivetrain/wheelspin
