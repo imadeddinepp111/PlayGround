@@ -9,12 +9,55 @@ let activeMapId='island',LA=null;
 const canvas=document.querySelector('#world');
 const coarsePointer=matchMedia('(pointer:coarse)').matches;
 const isMobile=innerWidth<=700||innerHeight<=540||(coarsePointer&&Math.min(innerWidth,innerHeight)<=700);
+// ===== Percentage-closer soft shadows (desktop) =====
+// Three's stock PCF uses one fixed kernel width for every shadow, so a wing mirror gets the same blur
+// as a 40-storey tower. Replace just the PCF branch of the shared shadow chunk with a compact blocker
+// search + distance-scaled PCF disc: contact edges stay tight while silhouettes soften with occluder
+// distance. Phones keep the lighter stock 17-tap PCF path, and any chunk mismatch falls back safely.
+function installSoftShadowChunk(){
+ const chunk=THREE.ShaderChunk.shadowmap_pars_fragment;
+ const a=chunk.indexOf('#if defined( SHADOWMAP_TYPE_PCF )');
+ const b=chunk.indexOf('#elif defined( SHADOWMAP_TYPE_PCF_SOFT )',a);
+ if(a<0||b<=a)return false;
+ const pcss=`#if defined( SHADOWMAP_TYPE_PCF )
+			vec2 texelSize = vec2( 1.0 ) / shadowMapSize;
+			float maxRadius = shadowRadius;
+			float blockerSum = 0.0;
+			float blockerCount = 0.0;
+			for ( int i = 0; i < 14; i ++ ) {
+				float fi = float( i ) + 0.5;
+				float r = sqrt( fi / 14.0 ) * maxRadius;
+				float a = fi * 2.39996323;
+				vec2 uv = shadowCoord.xy + vec2( cos( a ), sin( a ) ) * r * texelSize;
+				float d = unpackRGBAToDepth( texture2D( shadowMap, uv ) );
+				if ( d < shadowCoord.z - 0.00018 ) { blockerSum += d; blockerCount += 1.0; }
+			}
+			if ( blockerCount < 0.5 ) {
+				shadow = 1.0;
+			} else {
+				float blockerDist = max( shadowCoord.z - blockerSum / blockerCount, 0.0 );
+				// The shadow frustum spans ~1000 world units: ~7.5 m of occluder height reaches full softness.
+				float penumbra = clamp( 0.65 + blockerDist * 7600.0, 0.65, maxRadius );
+				float lit = 0.0;
+				for ( int i = 0; i < 24; i ++ ) {
+					float fi = float( i ) + 0.5;
+					float r = sqrt( fi / 24.0 ) * penumbra;
+					float a = fi * 2.39996323 + 0.9;
+					vec2 uv = shadowCoord.xy + vec2( cos( a ), sin( a ) ) * r * texelSize;
+					lit += texture2DCompare( shadowMap, uv, shadowCoord.z );
+				}
+				shadow = lit / 24.0;
+			}
+		`;
+ THREE.ShaderChunk.shadowmap_pars_fragment=chunk.slice(0,a)+pcss+chunk.slice(b);
+ return true;
+}
+const softShadowPCSS=!isMobile&&installSoftShadowChunk();
 const renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'});
 renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));
 renderer.setSize(innerWidth,innerHeight);
 renderer.shadowMap.enabled=true;
-// 17-tap PCF honours shadow.radius on both desktop and phones (the fixed PCF-soft kernel costs nearly
-// the same 16 taps but ignores radius, so radius-driven PCF gives smoother, consistent penumbras).
+// Desktop runs the contact-hardening PCSS chunk installed above; phones keep the 17-tap PCF kernel.
 renderer.shadowMap.type=THREE.PCFShadowMap;
 renderer.outputColorSpace=THREE.SRGBColorSpace;
 renderer.toneMapping=THREE.ACESFilmicToneMapping;
@@ -94,9 +137,10 @@ sunLight.shadow.mapSize.set(shadowRes,shadowRes);
 {
  // Tight frustum that rides with the car → ~4x finer shadow texels for crisp contact and soft far penumbras.
  const sc=sunLight.shadow.camera;sc.left=-88;sc.right=88;sc.top=88;sc.bottom=-88;sc.near=20;sc.far=1000;sc.updateProjectionMatrix();
+ // PCSS: shadow.radius is the maximum penumbra in shadow texels (~0.52 m on desktop, ~0.48 m on phones).
+ // Tight near-field kernels keep contact edges readable while tall occluders bloom to the full radius.
  sunLight.shadow.bias=-.00020;sunLight.shadow.normalBias=.040;
- // Same ~38 cm physical penumbra on both tiers: 1024px mobile map needs half the texel radius of the 2048px desktop map.
- sunLight.shadow.radius=isMobile?2.2:4.4;
+ sunLight.shadow.radius=isMobile?2.6:6.0;
 }
 scene.add(sunLight,sunLight.target);
 const SUN_OFFSET=SUN_DIR.clone().multiplyScalar(430);
@@ -197,6 +241,29 @@ function normalTexFromHeight(w,h,heightFn,strength=2){
  }
  ctx.putImageData(img,0,0);
  const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.NoColorSpace;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=Math.min(8,MAX_ANISO);return t;
+}
+// Shared procedural tangent-space normals so every solid surface has micro-relief under the low sun:
+// stucco walls, barrel roof tiles, limestone trim, timber, palm bark, woven awnings, foliage, rubber
+// and automotive clearcoat. One atlas per material family, tiled through each mesh's own UVs.
+const DETAIL_N={};
+{
+ const S=isMobile?96:192,Q=isMobile?64:128;
+ const mk=(name,size,strength,heightFn)=>{
+  const t=normalTexFromHeight(size,size,heightFn,strength);
+  t.name='detail-normal-'+name;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=Math.min(8,MAX_ANISO);
+  DETAIL_N[name]=t;return t;
+ };
+ const uv=(x,y,w,h)=>[(x+.5)/w,(y+.5)/h];
+ mk('stucco',S,3.5,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileFbm(u,v,16,3.7,4)*.62+tileNoise(u,v,64,9.1)*.24+Math.sin((u*5+tileFbm(u,v,4,3.1,3)*2.4)*Math.PI*2)*.12;});
+ mk('rooftile',S,4.2,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);const cols=7,rows=9,cx=u*cols,row=v*rows+Math.floor(cx)*.5,fx=cx-Math.floor(cx),fy=row-Math.floor(row);return Math.pow(Math.max(0,Math.sin(fx*Math.PI)),.7)*(.55+.45*Math.sin(fy*Math.PI))*.72+tileNoise(u,v,40,5.3)*.08;});
+ mk('limestone',Q,2.6,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileFbm(u,v,18,17.3,4)*.6+tileNoise(u,v,70,5.9)*.2-(tileNoise(u,v,24,9.2)>.74?.22:0);});
+ mk('wood',Q,2.8,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return Math.sin((v*14+tileFbm(u,v,5,4.7,2)*5)*Math.PI*2)*.55+tileFbm(u,v,9,11.2,3)*.45;});
+ mk('bark',Q,3.4,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return Math.abs(Math.sin((u*10+tileFbm(u,v,4,2.9,2)*2.6)*Math.PI))*.8+tileFbm(u,v,22,7.2,3)*.3;});
+ mk('fabric',Q,2.4,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return (0.5+0.5*Math.sin(u*Math.PI*2*32))*(0.5+0.5*Math.sin(v*Math.PI*2*32))*.7+tileNoise(u,v,40,12.4)*.16;});
+ mk('foliage',Q,3.6,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileFbm(u,v,11,7.4,4)*.65+tileNoise(u,v,48,2.8)*.35;});
+ mk('paint',Q,1.6,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileHash(x,y,w,11.3)*.5+tileNoise(u,v,30,4.1)*.32+tileFbm(u,v,8,6.8,2)*.38;});
+ mk('leather',Q,2.4,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileFbm(u,v,30,12.1,2)*.5+Math.pow(1-Math.abs(tileNoise(u,v,19,5.7)-.5)*2,2)*.5;});
+ mk('rubber',Q,2.2,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileNoise(u,v,28,8.8)*.55+Math.abs(Math.sin(v*Math.PI*18))* .3+tileHash(x,y,w,3.3)*.15;});
 }
 // Builds a non-colour roughness map from a 0..1 value function.
 function roughTexFromFn(w,h,valFn){
@@ -411,7 +478,7 @@ const terrainGeo=new THREE.PlaneGeometry(islandRx*2.15,islandRz*2.15,260,230);te
  terrainGeo.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
  terrainGeo.computeVertexNormals();
 }
-const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,map:groundDetailTex,normalMap:groundNormalTex,normalScale:new THREE.Vector2(.72,.72),roughnessMap:groundRoughTex,roughness:1,metalness:0,vertexColors:true});
+const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,map:groundDetailTex,normalMap:groundNormalTex,normalScale:new THREE.Vector2(.9,.9),roughnessMap:groundRoughTex,roughness:1,metalness:0,vertexColors:true});
 terrainMat.envMapIntensity=.3;
 const islandRoot=new THREE.Group();islandRoot.name='island-world';scene.add(islandRoot);
 const terrain=new THREE.Mesh(terrainGeo,terrainMat);terrain.receiveShadow=true;terrain.name='island terrain';islandRoot.add(terrain);
@@ -506,10 +573,10 @@ function meshCyl(parent,rt,rb,h,seg,mat,x,y,z,cast=true,open=false){const m=new 
 function meshSph(parent,r,seg,mat,x,y,z,cast=true){const m=new THREE.Mesh(new THREE.SphereGeometry(r,seg,Math.max(6,seg-2)),mat);m.position.set(x,y,z);m.castShadow=cast;parent.add(m);return m;}
 function isOccupied(x,z,pad=0){for(const o of occupied){if(Math.hypot(x-o.x,z-o.z)<o.r+pad)return true;}return false;}
 
-const concreteMat=new THREE.MeshStandardMaterial({color:0xcdc5b4,roughness:.84,metalness:0,side:THREE.DoubleSide,envMapIntensity:.4});
-const concreteDark=new THREE.MeshStandardMaterial({color:0x9d978a,roughness:.9,metalness:0,side:THREE.DoubleSide});
-const concreteLight=new THREE.MeshStandardMaterial({color:0xdfd8c8,roughness:.8,metalness:0});
-const curbMat=new THREE.MeshStandardMaterial({color:0xd8d2c2,roughness:.7,metalness:.05});
+const concreteMat=new THREE.MeshStandardMaterial({color:0xcdc5b4,roughness:.84,metalness:0,side:THREE.DoubleSide,envMapIntensity:.4,normalMap:DETAIL_N.limestone,normalScale:new THREE.Vector2(.5,.5)});
+const concreteDark=new THREE.MeshStandardMaterial({color:0x9d978a,roughness:.9,metalness:0,side:THREE.DoubleSide,normalMap:DETAIL_N.limestone,normalScale:new THREE.Vector2(.45,.45)});
+const concreteLight=new THREE.MeshStandardMaterial({color:0xdfd8c8,roughness:.8,metalness:0,normalMap:DETAIL_N.limestone,normalScale:new THREE.Vector2(.38,.38)});
+const curbMat=new THREE.MeshStandardMaterial({color:0xd8d2c2,roughness:.7,metalness:.05,normalMap:DETAIL_N.limestone,normalScale:new THREE.Vector2(.34,.34)});
 const metalPole=new THREE.MeshStandardMaterial({color:0x2f363b,roughness:.42,metalness:.75,envMapIntensity:1.1});
 const globeMat=new THREE.MeshStandardMaterial({color:0xfff6e2,emissive:0xffe9bd,emissiveIntensity:1.9,roughness:.25,metalness:0});
 const lampHeadMat=new THREE.MeshStandardMaterial({color:0x3a4045,emissive:0xffe6b4,emissiveIntensity:1.25,roughness:.5,metalness:.4});
@@ -628,7 +695,7 @@ const islandAsphaltR=roughTexFromFn(isMobile?64:128,isMobile?64:128,(x,y,w,h)=>{
  return .83+(n-.5)*.15-(patch>.64?.07:0)-(track<.075?.07:0);
 });
 islandAsphaltR.wrapS=THREE.ClampToEdgeWrapping;
-const roadMat=new THREE.MeshStandardMaterial({map:makeRoadTexture(),normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:islandAsphaltR,roughness:1,metalness:.04,envMapIntensity:.42});
+const roadMat=new THREE.MeshStandardMaterial({map:makeRoadTexture(),normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:islandAsphaltR,roughness:1,metalness:.04,envMapIntensity:.42});
 {
  const pos=[],uv=[],idx=[];let acc=0;const hw=roadWidth/2;
  for(let i=0;i<=ROAD_N;i++){
@@ -732,13 +799,13 @@ for(let i=6;i<ROAD_N;i+=9){
 
 // ===== Coastal village (low-rise houses around the island) =====
 const buildingColors=[0xd8ccb2,0xcbb99d,0xe3dccb,0xbca98f,0xd4c5ab];
-const wallMats=buildingColors.map(color=>{const m=new THREE.MeshStandardMaterial({color,roughness:.88,envMapIntensity:.3});m.name='village-wall';return m;});
-const roofMats=[0x8a5a48,0x9e6b50,0x776d5d].map(color=>{const m=new THREE.MeshStandardMaterial({color,roughness:.92});m.name='village-roof';return m;});
+const wallMats=buildingColors.map(color=>{const m=new THREE.MeshStandardMaterial({color,normalMap:DETAIL_N.stucco,normalScale:new THREE.Vector2(.72,.72),roughness:.88,envMapIntensity:.3});m.name='village-wall';return m;});
+const roofMats=[0x8a5a48,0x9e6b50,0x776d5d].map(color=>{const m=new THREE.MeshStandardMaterial({color,normalMap:DETAIL_N.rooftile,normalScale:new THREE.Vector2(.95,.95),roughness:.82,envMapIntensity:.26});m.name='village-roof';return m;});
 const windowMat=new THREE.MeshStandardMaterial({color:0x3c5960,roughness:.14,metalness:.62,emissive:0x162a30,emissiveIntensity:.16,envMapIntensity:1.15});windowMat.name='village-window';
-const trimMat=new THREE.MeshStandardMaterial({color:0xeee4d0,roughness:.85});trimMat.name='trim';
-const frameMat=new THREE.MeshStandardMaterial({color:0xf5eee2,roughness:.7});frameMat.name='frame';
-const shutterMat=new THREE.MeshStandardMaterial({color:0x4d6b70,roughness:.65});shutterMat.name='shutter';
-const awningMats=[0x9b4a3c,0x3f6a70,0xc49a5b,0x5d7b58].map(color=>{const m=new THREE.MeshStandardMaterial({color,roughness:.8});m.name='awning';return m;});
+const trimMat=new THREE.MeshStandardMaterial({color:0xeee4d0,normalMap:DETAIL_N.limestone,normalScale:new THREE.Vector2(.55,.55),roughness:.85});trimMat.name='trim';
+const frameMat=new THREE.MeshStandardMaterial({color:0xf5eee2,normalMap:DETAIL_N.wood,normalScale:new THREE.Vector2(.36,.36),roughness:.7});frameMat.name='frame';
+const shutterMat=new THREE.MeshStandardMaterial({color:0x4d6b70,normalMap:DETAIL_N.wood,normalScale:new THREE.Vector2(.62,.62),roughness:.65});shutterMat.name='shutter';
+const awningMats=[0x9b4a3c,0x3f6a70,0xc49a5b,0x5d7b58].map(color=>{const m=new THREE.MeshStandardMaterial({color,normalMap:DETAIL_N.fabric,normalScale:new THREE.Vector2(.46,.46),roughness:.8});m.name='awning';return m;});
 const lampMat=new THREE.MeshStandardMaterial({color:0xfff0c8,emissive:0xffe2a0,emissiveIntensity:2.3,roughness:.4});lampMat.name='lantern';
 const metalMat=new THREE.MeshStandardMaterial({color:0x8d8f8a,metalness:.8,roughness:.3,envMapIntensity:1.1});metalMat.name='metal';
 let villageCount=0;
@@ -801,8 +868,8 @@ let villageCount=0;
 // ===== Collider helpers & shared street materials =====
 function addColliderBox(x,z,hw,hd,rot=0){colliders.push({type:'box',x,z,hw,hd,rot});}
 function addColliderCircle(x,z,r){colliders.push({type:'circle',x,z,r});}
-const benchWoodMat=new THREE.MeshStandardMaterial({color:0x80593a,roughness:.82,metalness:0,envMapIntensity:.25});benchWoodMat.name='bench-wood';
-const hedgeMat=new THREE.MeshStandardMaterial({color:0x4d6a34,roughness:.94,metalness:0,envMapIntensity:.2});hedgeMat.name='hedge';
+const benchWoodMat=new THREE.MeshStandardMaterial({color:0x80593a,normalMap:DETAIL_N.wood,normalScale:new THREE.Vector2(.65,.65),roughness:.82,metalness:0,envMapIntensity:.25});benchWoodMat.name='bench-wood';
+const hedgeMat=new THREE.MeshStandardMaterial({color:0x4d6a34,normalMap:DETAIL_N.foliage,normalScale:new THREE.Vector2(.8,.8),roughness:.94,metalness:0,envMapIntensity:.2});hedgeMat.name='hedge';
 const flowerMats=[0xe8a0b0,0xf2d06a,0xd96a5a,0xf4f0e2].map(c=>new THREE.MeshStandardMaterial({color:c,roughness:.7}));
 
 // ===== Palm trees (shared across coast, promenade and downtown) =====
@@ -841,7 +908,7 @@ const palmTrunkTex=canvasTex(128,256,(g,w,h)=>{
  }
  for(let i=0;i<160;i++){const x=rng()*w,y=rng()*h;g.fillStyle=`rgba(${50+rng()*40},${38+rng()*30},${24+rng()*20},${.12+rng()*.18})`;g.fillRect(x,y,1.6,4+rng()*8);}
 });
-const palmTrunkMat=new THREE.MeshStandardMaterial({map:palmTrunkTex,roughness:.94,metalness:0,envMapIntensity:.18});
+const palmTrunkMat=new THREE.MeshStandardMaterial({map:palmTrunkTex,normalMap:DETAIL_N.bark,normalScale:new THREE.Vector2(.9,.9),roughness:.94,metalness:0,envMapIntensity:.18});
 palmTrunkMat.name='palm-trunk';
 const coconutMat=new THREE.MeshStandardMaterial({color:0x5a4527,roughness:.85});
 function palmTrunkGeo(height,lean){
@@ -984,11 +1051,11 @@ const islandRoofR=roughTexFromFn(isMobile?64:128,isMobile?64:128,(x,y,w,h)=>{
  return .88+(tileFbm(u/4,v/4,11,4.3,3)-.5)*.15;
 });
 const streetTex=makeStreetTexture(),intersectionTex=makeIntersectionTexture(),asphaltTex=makeSimpleAsphalt(),sidewalkTex=makeSidewalkTexture(),roofTex=makeRoofTexture();
-const streetMat=new THREE.MeshStandardMaterial({map:streetTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:islandAsphaltR,roughness:1,metalness:.05,envMapIntensity:.46});streetMat.name='city-street';
-const intersectionMat=new THREE.MeshStandardMaterial({map:intersectionTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:islandAsphaltR,roughness:1,metalness:.05,envMapIntensity:.46});intersectionMat.name='city-intersection';
-const asphaltMat=new THREE.MeshStandardMaterial({map:asphaltTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:islandAsphaltR,roughness:1,metalness:.04,envMapIntensity:.42});asphaltMat.name='city-patch';
-const sidewalkMat=new THREE.MeshStandardMaterial({map:sidewalkTex,normalMap:islandSidewalkN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:islandSidewalkR,roughness:1,metalness:0,envMapIntensity:.3});sidewalkMat.name='sidewalk';
-const roofMat=new THREE.MeshStandardMaterial({map:roofTex,normalMap:islandRoofN,normalScale:new THREE.Vector2(.65,.65),roughnessMap:islandRoofR,roughness:1,metalness:.06,envMapIntensity:.35});roofMat.name='roof';
+const streetMat=new THREE.MeshStandardMaterial({map:streetTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:islandAsphaltR,roughness:1,metalness:.05,envMapIntensity:.46});streetMat.name='city-street';
+const intersectionMat=new THREE.MeshStandardMaterial({map:intersectionTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:islandAsphaltR,roughness:1,metalness:.05,envMapIntensity:.46});intersectionMat.name='city-intersection';
+const asphaltMat=new THREE.MeshStandardMaterial({map:asphaltTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:islandAsphaltR,roughness:1,metalness:.04,envMapIntensity:.42});asphaltMat.name='city-patch';
+const sidewalkMat=new THREE.MeshStandardMaterial({map:sidewalkTex,normalMap:islandSidewalkN,normalScale:new THREE.Vector2(.86,.86),roughnessMap:islandSidewalkR,roughness:1,metalness:0,envMapIntensity:.3});sidewalkMat.name='sidewalk';
+const roofMat=new THREE.MeshStandardMaterial({map:roofTex,normalMap:islandRoofN,normalScale:new THREE.Vector2(.86,.86),roughnessMap:islandRoofR,roughness:1,metalness:.06,envMapIntensity:.35});roofMat.name='roof';
 roofTex.anisotropy=Math.min(8,MAX_ANISO);sidewalkTex.anisotropy=Math.min(8,MAX_ANISO);
 
 // ===== Coastal sidewalk ribbons along the ring road =====
@@ -2273,7 +2340,7 @@ const NEW_BLOCK_STATS={towers:0,midrise:0,landmarks:0};
 {
  const rng=seeded(44219);
  const lawnTex=groundDetailTex.clone();lawnTex.repeat.set(1,1);lawnTex.needsUpdate=true;
- const lawnMat=new THREE.MeshStandardMaterial({map:lawnTex,color:0x63884a,roughness:.95,metalness:0,envMapIntensity:.2});
+ const lawnMat=new THREE.MeshStandardMaterial({map:lawnTex,color:0x63884a,normalMap:DETAIL_N.foliage,normalScale:new THREE.Vector2(.5,.5),roughness:.95,metalness:0,envMapIntensity:.2});
  const pondMat=new THREE.MeshPhysicalMaterial({color:0x2e7188,roughness:.08,metalness:.12,clearcoat:1,clearcoatRoughness:.04,envMapIntensity:1.5});
  const baseY=CITY_Y+.225;
  for(let ci=3;ci<CITY.cols.length;ci++){
@@ -2467,10 +2534,10 @@ for(let i=2;i<RIVER_N-1;i+=2){
 }
 
 // ===== Trees, shrubs & island vegetation =====
-const barkMat=new THREE.MeshStandardMaterial({color:0x5d4630,roughness:.95,metalness:0,envMapIntensity:.15});barkMat.name='bark';
-const barkGrayMat=new THREE.MeshStandardMaterial({color:0x77695a,roughness:.95,metalness:0,envMapIntensity:.15});barkGrayMat.name='bark-gray';
-const leafMats=[0x4c6b36,0x5c7c3f,0x6b8a47,0x42602f,0x789350,0x557338].map((c,i)=>{const m=new THREE.MeshStandardMaterial({color:c,roughness:.9,metalness:0,envMapIntensity:.22});m.name='leaf-'+i;return m;});
-const leafDarkMats=[0x3a5530,0x466339,0x31492b].map((c,i)=>{const m=new THREE.MeshStandardMaterial({color:c,roughness:.92,metalness:0,envMapIntensity:.2});m.name='leaf-dark-'+i;return m;});
+const barkMat=new THREE.MeshStandardMaterial({color:0x5d4630,normalMap:DETAIL_N.bark,normalScale:new THREE.Vector2(.85,.85),roughness:.95,metalness:0,envMapIntensity:.15});barkMat.name='bark';
+const barkGrayMat=new THREE.MeshStandardMaterial({color:0x77695a,normalMap:DETAIL_N.bark,normalScale:new THREE.Vector2(.75,.75),roughness:.95,metalness:0,envMapIntensity:.15});barkGrayMat.name='bark-gray';
+const leafMats=[0x4c6b36,0x5c7c3f,0x6b8a47,0x42602f,0x789350,0x557338].map((c,i)=>{const m=new THREE.MeshStandardMaterial({color:c,normalMap:DETAIL_N.foliage,normalScale:new THREE.Vector2(.62,.62),roughness:.9,metalness:0,envMapIntensity:.22});m.name='leaf-'+i;return m;});
+const leafDarkMats=[0x3a5530,0x466339,0x31492b].map((c,i)=>{const m=new THREE.MeshStandardMaterial({color:c,normalMap:DETAIL_N.foliage,normalScale:new THREE.Vector2(.58,.58),roughness:.92,metalness:0,envMapIntensity:.2});m.name='leaf-dark-'+i;return m;});
 const treeSpots=[];
 function addBroadleaf(x,z,scale=1,opts={}){
  const y=groundHeight(x,z)-.15;
@@ -2865,7 +2932,7 @@ bakeStatic();
 
 // ===== Vehicle: realistic sports coupe (smooth lofted body, flush greenhouse, detailed alloys & lighting) =====
 const carPaintColors=[0x9e241c,0x17365f,0xc9ccd0,0x14171b,0x8f6f42,0x143c2f];
-const carPaintMats=carPaintColors.map((color,i)=>{const m=new THREE.MeshPhysicalMaterial({color,metalness:.72,roughness:.29,clearcoat:1,clearcoatRoughness:.028,envMapIntensity:1.5,reflectivity:.9});m.name='car-paint-'+i;return m;});
+const carPaintMats=carPaintColors.map((color,i)=>{const m=new THREE.MeshPhysicalMaterial({color,metalness:.72,roughness:.29,clearcoat:1,clearcoatRoughness:.028,envMapIntensity:1.5,reflectivity:.9,normalMap:DETAIL_N.paint,normalScale:new THREE.Vector2(.13,.13),clearcoatNormalMap:DETAIL_N.paint,clearcoatNormalScale:new THREE.Vector2(.08,.08)});m.name='car-paint-'+i;return m;});
 let paintIdx=0,carPaint=carPaintMats[0];
 // real tinted automotive glass: dark dielectric base (not metal), crisp clearcoat reflections,
 // slight transparency so the cabin interior reads through the side/rear glass instead of a mirror blob
@@ -2878,14 +2945,14 @@ carGlassMat.name='car-glass';
 const pillarMat=new THREE.MeshPhysicalMaterial({color:0x080a0c,metalness:.42,roughness:.1,clearcoat:1,clearcoatRoughness:.035,envMapIntensity:1.45});
 pillarMat.name='pillar-gloss';
 const interiorMat=new THREE.MeshStandardMaterial({color:0x14171a,roughness:.82,metalness:.08,envMapIntensity:.45,side:THREE.DoubleSide});interiorMat.name='car-interior';
-const seatMat=new THREE.MeshStandardMaterial({color:0x24262a,roughness:.68,metalness:.06,envMapIntensity:.55});seatMat.name='car-seat';
+const seatMat=new THREE.MeshStandardMaterial({color:0x24262a,normalMap:DETAIL_N.leather,normalScale:new THREE.Vector2(.4,.4),roughness:.68,metalness:.06,envMapIntensity:.55});seatMat.name='car-seat';
 const seatAccentMat=new THREE.MeshStandardMaterial({color:0x7c1f18,roughness:.62,metalness:.08,envMapIntensity:.6});seatAccentMat.name='car-seat-accent';
 const interiorTrimMat=new THREE.MeshStandardMaterial({color:0x3b4046,roughness:.36,metalness:.75,envMapIntensity:1.1});interiorTrimMat.name='car-interior-trim';
 const carTrimMat=new THREE.MeshStandardMaterial({color:0x101316,roughness:.62,metalness:.25,envMapIntensity:.7});carTrimMat.name='car-trim';
 const grilleMat=new THREE.MeshStandardMaterial({color:0x090b0d,roughness:.5,metalness:.55,envMapIntensity:.85});grilleMat.name='grille';
 const carChromeMat=new THREE.MeshStandardMaterial({color:0xdadde0,roughness:.11,metalness:.97,envMapIntensity:1.75});carChromeMat.name='car-chrome';
 const mirrorMat=new THREE.MeshStandardMaterial({color:0xb4bfca,roughness:.04,metalness:1,envMapIntensity:2.0});mirrorMat.name='mirror-glass';
-const tireMat=new THREE.MeshStandardMaterial({color:0x0c0d0e,roughness:.92,metalness:.02});tireMat.name='tire';
+const tireMat=new THREE.MeshStandardMaterial({color:0x0c0d0e,normalMap:DETAIL_N.rubber,normalScale:new THREE.Vector2(.55,.55),roughness:.92,metalness:.02});tireMat.name='tire';
 const rimMat=new THREE.MeshStandardMaterial({color:0x737b83,roughness:.26,metalness:.96,envMapIntensity:1.5});rimMat.name='rim';
 const rimDarkMat=new THREE.MeshStandardMaterial({color:0x15181b,roughness:.44,metalness:.78,envMapIntensity:1.0});rimDarkMat.name='rim-dark';
 const brakeMat=new THREE.MeshStandardMaterial({color:0x6d7278,roughness:.34,metalness:.9,envMapIntensity:1.1});brakeMat.name='brake-disc';
