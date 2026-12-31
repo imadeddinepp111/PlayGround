@@ -61,7 +61,7 @@ renderer.shadowMap.enabled=true;
 renderer.shadowMap.type=THREE.PCFShadowMap;
 renderer.outputColorSpace=THREE.SRGBColorSpace;
 renderer.toneMapping=THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure=1.08;
+renderer.toneMappingExposure=isMobile?1.10:1.04;
 const MAX_ANISO=renderer.capabilities.getMaxAnisotropy();
 
 const scene=new THREE.Scene();
@@ -129,9 +129,9 @@ const skyMat=new THREE.ShaderMaterial({
 const skyDome=new THREE.Mesh(new THREE.SphereGeometry(1,40,24),skyMat);
 skyDome.scale.setScalar(900);skyDome.renderOrder=-100;skyDome.frustumCulled=false;scene.add(skyDome);
 
-const hemi=new THREE.HemisphereLight(0xa3c8ef,0x77705a,.82);scene.add(hemi);
-const ambient=new THREE.AmbientLight(0xffffff,.07);scene.add(ambient);
-const sunLight=new THREE.DirectionalLight(0xfff0d6,3.15);sunLight.castShadow=true;
+const hemi=new THREE.HemisphereLight(0xa3c8ef,0x77705a,.78);scene.add(hemi);
+const ambient=new THREE.AmbientLight(0xffffff,.055);scene.add(ambient);
+const sunLight=new THREE.DirectionalLight(0xfff0d6,3.35);sunLight.castShadow=true;
 const shadowRes=isMobile?1024:2048;
 sunLight.shadow.mapSize.set(shadowRes,shadowRes);
 {
@@ -139,8 +139,8 @@ sunLight.shadow.mapSize.set(shadowRes,shadowRes);
  const sc=sunLight.shadow.camera;sc.left=-88;sc.right=88;sc.top=88;sc.bottom=-88;sc.near=20;sc.far=1000;sc.updateProjectionMatrix();
  // PCSS: shadow.radius is the maximum penumbra in shadow texels (~0.52 m on desktop, ~0.48 m on phones).
  // Tight near-field kernels keep contact edges readable while tall occluders bloom to the full radius.
- sunLight.shadow.bias=-.00020;sunLight.shadow.normalBias=.040;
- sunLight.shadow.radius=isMobile?2.6:6.0;
+ sunLight.shadow.bias=-.00014;sunLight.shadow.normalBias=.032;
+ sunLight.shadow.radius=isMobile?2.8:6.6;
 }
 scene.add(sunLight,sunLight.target);
 const SUN_OFFSET=SUN_DIR.clone().multiplyScalar(430);
@@ -343,9 +343,22 @@ function downtownMask(x,z){
 }
 function isDowntown(x,z){return x>DT.x0-2&&x<DT.x1+2&&z>DT.z0-2&&z<DT.z1+2;}
 function baseHeight(x,z){const h=terrainHeight(x,z);const m=downtownMask(x,z);return m>0?h*(1-m)+DT.y*m:h;}
-function islandGroundHeight(x,z){
+let islandRoadGradeActive=false;
+function islandRawGroundHeight(x,z){
  const b=baseHeight(x,z),dm=downtownMask(x,z);
  return b-riverCarve(x,z,b)+fbm(x*.11,z*.11,4)*.16*(1-dm);
+}
+function islandGroundHeight(x,z){
+ const b=islandRawGroundHeight(x,z);
+ if(!islandRoadGradeActive)return b;
+ const q=islandRoadQuery(x,z);
+ const core=roadWidth/2+ISLAND_GRADE_CORE_PAD,reach=core+ISLAND_GRADE_FEATHER;
+ if(q.dist>=reach)return b;
+ // Bridge decks span the river / sea untouched; embankment ramps grade the ground to meet them.
+ const bridgeFade=1-smoothstep(.55,.95,q.bridgeW);
+ if(bridgeFade<=0)return b;
+ const w=(1-smoothstep(core,reach,q.dist))*bridgeFade;
+ return b+((q.y-ROAD_TERRAIN_SINK)-b)*w;
 }
 function groundHeight(x,z){return activeMapId==='la'&&LA?LA.groundHeight(x,z):islandGroundHeight(x,z);}
 
@@ -441,47 +454,9 @@ function islandBeachAmount(x,z,h){
 function beachAmount(x,z,h){return activeMapId==='la'&&LA?LA.beachAmount(x,z,h):islandBeachAmount(x,z,h);}
 const groundDetailTex=makeGroundDetailTexture();groundDetailTex.repeat.set(240,206);
 groundNormalTex.repeat.set(240,206);groundRoughTex.repeat.set(240,206);
-const terrainGeo=new THREE.PlaneGeometry(islandRx*2.15,islandRz*2.15,260,230);terrainGeo.rotateX(-Math.PI/2);
-{
- const pos=terrainGeo.attributes.position,col=new Float32Array(pos.count*3);
- for(let i=0;i<pos.count;i++){
-  const x=pos.getX(i),z=pos.getZ(i);
-  const bh=baseHeight(x,z),carve=riverCarve(x,z,bh),dm=downtownMask(x,z);
-  const y=bh-carve+fbm(x*.11,z*.11,4)*.16*(1-dm);
-  pos.setY(i,y);
-  const c=COL_T,t=clamp((bh-seaLevel)/8.6,0,1);
-  if(bh<seaLevel+.1)c.copy(COL_BED);
-  else{
-   if(t<.24)c.copy(COL_WET).lerp(COL_SAND,clamp(t/.10,0,1)).lerp(COL_GRASS_A,clamp((t-.13)/.11,0,1)*.8);
-   else{
-    const p1=snoise(x*.043+2.3,z*.043-1.7)*.5+.5,p2=snoise(x*.15-4.1,z*.15+2.6)*.5+.5;
-    c.copy(COL_GRASS_B).lerp(COL_GRASS_A,clamp(.22+.58*p1+(t-.24)*.4,0,1));
-    c.lerp(COL_GRASS_C,smoothstep(.6,.92,p2)*.42);
-    if(x>70&&z<80)c.multiplyScalar(1.04+.05*p1); // sun-warmed eastern meadows
-    const rockT=smoothstep(.80,.99,t+(p2-.5)*.08);
-    if(rockT>0)c.lerp(COL_T2.copy(COL_ROCK_A).lerp(COL_ROCK_B,p2),rockT*.72);
-   }
-   if(bh<seaLevel+.6)c.lerp(COL_WET,clamp((seaLevel+.6-bh)/.5,0,1)*.7);
-   const ri=riverInfo(x,z),bankT=1-clamp((ri.d-ri.half)/ri.bank,0,1);
-   if(bankT>0)c.lerp(COL_PEBBLE,clamp(bankT*bankT*1.15,0,1)*.52);
-   if(dm>.02)c.lerp(COL_GRASS_A,dm*.30);
-   const beach=beachAmount(x,z,bh);
-   if(beach>0){
-    const wet=1-smoothstep(seaLevel+.15,seaLevel+.85,bh);
-    COL_T2.copy(COL_BEACH_DRY).lerp(COL_BEACH_WET,wet);
-    c.lerp(COL_T2,clamp(beach*1.08,0,1));
-   }
-  }
-  c.multiplyScalar(.9+.18*snoise(x*2.7,z*3.1));
-  col[i*3]=c.r;col[i*3+1]=c.g;col[i*3+2]=c.b;
- }
- terrainGeo.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
- terrainGeo.computeVertexNormals();
-}
 const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,map:groundDetailTex,normalMap:groundNormalTex,normalScale:new THREE.Vector2(.9,.9),roughnessMap:groundRoughTex,roughness:1,metalness:0,vertexColors:true});
 terrainMat.envMapIntensity=.3;
 const islandRoot=new THREE.Group();islandRoot.name='island-world';scene.add(islandRoot);
-const terrain=new THREE.Mesh(terrainGeo,terrainMat);terrain.receiveShadow=true;terrain.name='island terrain';islandRoot.add(terrain);
 
 // ===== Ocean =====
 const waterNormals=makeWaterNormalTexture();
@@ -582,9 +557,13 @@ const globeMat=new THREE.MeshStandardMaterial({color:0xfff6e2,emissive:0xffe9bd,
 const lampHeadMat=new THREE.MeshStandardMaterial({color:0x3a4045,emissive:0xffe6b4,emissiveIntensity:1.25,roughness:.5,metalness:.4});
 
 // ===== Ring road: elevations, bridges, textured asphalt =====
+const ROAD_TERRAIN_SINK=.11;
 const roadWp=[[-20,275],[-132,260],[-238,208],[-306,115],[-338,0],[-332,-135],[-295,-245],[-225,-325],[-125,-372],[-10,-392],[115,-388],[225,-372],[310,-332],[370,-275],[398,-205],[404,-135],[408,-55],[410,30],[398,110],[368,180],[315,235],[220,260],[110,270],[0,272]];
 const route=new THREE.CatmullRomCurve3(roadWp.map(([x,z])=>new THREE.Vector3(x,0,z)),true,'catmullrom',.5);
 const ROAD_N=260,roadWidth=9;
+// Terrain grid spacing + margin: guarantees every triangle touching the carriageway is flat.
+const ISLAND_GRADE_CORE_PAD=Math.max(islandRx*2.15/260,islandRz*2.15/230)+1.1;
+const ISLAND_GRADE_FEATHER=11.5;
 const ROAD_SAMPLES=[],BRIDGE_SPANS=[];
 {
  const pts=[];
@@ -597,7 +576,12 @@ const ROAD_SAMPLES=[],BRIDGE_SPANS=[];
  let cur=null;
  for(let i=0;i<ROAD_N;i++){if(core[i]){if(!cur){cur={a:i,b:i};BRIDGE_SPANS.push(cur);}else cur.b=i;}else cur=null;}
  if(BRIDGE_SPANS.length>1&&BRIDGE_SPANS[0].a===0&&BRIDGE_SPANS[BRIDGE_SPANS.length-1].b===ROAD_N-1){const last=BRIDGE_SPANS.pop();BRIDGE_SPANS[0]={a:last.a-ROAD_N,b:BRIDGE_SPANS[0].b};}
- const baseY=pts.map(s=>groundHeight(s.x,s.z)+.2);
+ const baseY=pts.map(s=>islandRawGroundHeight(s.x,s.z)+.16);
+ // Gentle longitudinal low-pass keeps the ribbon's undulation continuous across terrain samples.
+ for(let pass=0;pass<2;pass++){
+  const src=baseY.slice();
+  for(let i=0;i<ROAD_N;i++)baseY[i]=src[(i-1+ROAD_N)%ROAD_N]*.22+src[i]*.56+src[(i+1)%ROAD_N]*.22;
+ }
  const w=new Array(ROAD_N).fill(0),deckY=new Array(ROAD_N).fill(0);
  const DECK_BASE=seaLevel+5.05,ARCH=.7,RAMP=5;
  for(const sp of BRIDGE_SPANS){
@@ -612,6 +596,48 @@ const ROAD_SAMPLES=[],BRIDGE_SPANS=[];
  }
  for(let i=0;i<ROAD_N;i++){const s=pts[i];s.y=baseY[i]*(1-w[i])+deckY[i]*w[i];s.bridgeW=w[i];s.core=core[i];ROAD_SAMPLES.push(s);}
 }
+
+// Terrain is built after the road so its vertices can be graded to the carriageway profile.
+// The terrain mesh is coarse (≈4.5 m cells), so the flat core extends one full cell past the
+// asphalt edges and then feathers back into the natural slopes: no gaps, no buried tarmac.
+islandRoadGradeActive=true;
+const terrainGeo=new THREE.PlaneGeometry(islandRx*2.15,islandRz*2.15,260,230);terrainGeo.rotateX(-Math.PI/2);
+{
+ const pos=terrainGeo.attributes.position,col=new Float32Array(pos.count*3);
+ for(let i=0;i<pos.count;i++){
+  const x=pos.getX(i),z=pos.getZ(i);
+  const bh=baseHeight(x,z),carve=riverCarve(x,z,bh),dm=downtownMask(x,z);
+  pos.setY(i,islandGroundHeight(x,z));
+  const c=COL_T,t=clamp((bh-seaLevel)/8.6,0,1);
+  if(bh<seaLevel+.1)c.copy(COL_BED);
+  else{
+   if(t<.24)c.copy(COL_WET).lerp(COL_SAND,clamp(t/.10,0,1)).lerp(COL_GRASS_A,clamp((t-.13)/.11,0,1)*.8);
+   else{
+    const p1=snoise(x*.043+2.3,z*.043-1.7)*.5+.5,p2=snoise(x*.15-4.1,z*.15+2.6)*.5+.5;
+    c.copy(COL_GRASS_B).lerp(COL_GRASS_A,clamp(.22+.58*p1+(t-.24)*.4,0,1));
+    c.lerp(COL_GRASS_C,smoothstep(.6,.92,p2)*.42);
+    if(x>70&&z<80)c.multiplyScalar(1.04+.05*p1); // sun-warmed eastern meadows
+    const rockT=smoothstep(.80,.99,t+(p2-.5)*.08);
+    if(rockT>0)c.lerp(COL_T2.copy(COL_ROCK_A).lerp(COL_ROCK_B,p2),rockT*.72);
+   }
+   if(bh<seaLevel+.6)c.lerp(COL_WET,clamp((seaLevel+.6-bh)/.5,0,1)*.7);
+   const ri=riverInfo(x,z),bankT=1-clamp((ri.d-ri.half)/ri.bank,0,1);
+   if(bankT>0)c.lerp(COL_PEBBLE,clamp(bankT*bankT*1.15,0,1)*.52);
+   if(dm>.02)c.lerp(COL_GRASS_A,dm*.30);
+   const beach=beachAmount(x,z,bh);
+   if(beach>0){
+    const wet=1-smoothstep(seaLevel+.15,seaLevel+.85,bh);
+    COL_T2.copy(COL_BEACH_DRY).lerp(COL_BEACH_WET,wet);
+    c.lerp(COL_T2,clamp(beach*1.08,0,1));
+   }
+  }
+  c.multiplyScalar(.9+.18*snoise(x*2.7,z*3.1));
+  col[i*3]=c.r;col[i*3+1]=c.g;col[i*3+2]=c.b;
+ }
+ terrainGeo.setAttribute('color',new THREE.Float32BufferAttribute(col,3));
+ terrainGeo.computeVertexNormals();
+}
+const terrain=new THREE.Mesh(terrainGeo,terrainMat);terrain.receiveShadow=true;terrain.name='island terrain';islandRoot.add(terrain);
 function nearestRoadIdx(x,z){
  let best=1e9,bi=0;
  for(let i=0;i<ROAD_N;i++){const s=ROAD_SAMPLES[i];const dx=x-s.x,dz=z-s.z;const d=dx*dx+dz*dz;if(d<best){best=d;bi=i;}}
