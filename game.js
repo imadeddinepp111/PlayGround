@@ -61,7 +61,7 @@ renderer.shadowMap.enabled=true;
 renderer.shadowMap.type=THREE.PCFShadowMap;
 renderer.outputColorSpace=THREE.SRGBColorSpace;
 renderer.toneMapping=THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure=1.08;
+renderer.toneMappingExposure=isMobile?1.10:1.04;
 const MAX_ANISO=renderer.capabilities.getMaxAnisotropy();
 
 const scene=new THREE.Scene();
@@ -129,9 +129,9 @@ const skyMat=new THREE.ShaderMaterial({
 const skyDome=new THREE.Mesh(new THREE.SphereGeometry(1,40,24),skyMat);
 skyDome.scale.setScalar(900);skyDome.renderOrder=-100;skyDome.frustumCulled=false;scene.add(skyDome);
 
-const hemi=new THREE.HemisphereLight(0xa3c8ef,0x77705a,.82);scene.add(hemi);
-const ambient=new THREE.AmbientLight(0xffffff,.07);scene.add(ambient);
-const sunLight=new THREE.DirectionalLight(0xfff0d6,3.15);sunLight.castShadow=true;
+const hemi=new THREE.HemisphereLight(0xa3c8ef,0x77705a,.78);scene.add(hemi);
+const ambient=new THREE.AmbientLight(0xffffff,.055);scene.add(ambient);
+const sunLight=new THREE.DirectionalLight(0xfff0d6,3.35);sunLight.castShadow=true;
 const shadowRes=isMobile?1024:2048;
 sunLight.shadow.mapSize.set(shadowRes,shadowRes);
 {
@@ -139,8 +139,8 @@ sunLight.shadow.mapSize.set(shadowRes,shadowRes);
  const sc=sunLight.shadow.camera;sc.left=-88;sc.right=88;sc.top=88;sc.bottom=-88;sc.near=20;sc.far=1000;sc.updateProjectionMatrix();
  // PCSS: shadow.radius is the maximum penumbra in shadow texels (~0.52 m on desktop, ~0.48 m on phones).
  // Tight near-field kernels keep contact edges readable while tall occluders bloom to the full radius.
- sunLight.shadow.bias=-.00020;sunLight.shadow.normalBias=.040;
- sunLight.shadow.radius=isMobile?2.6:6.0;
+ sunLight.shadow.bias=-.00014;sunLight.shadow.normalBias=.032;
+ sunLight.shadow.radius=isMobile?2.8:6.6;
 }
 scene.add(sunLight,sunLight.target);
 const SUN_OFFSET=SUN_DIR.clone().multiplyScalar(430);
