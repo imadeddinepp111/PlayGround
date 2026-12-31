@@ -5036,6 +5036,130 @@ export function buildLosAngelesWorld(ctx){
   if(tuftMesh.instanceColor)tuftMesh.instanceColor.needsUpdate=true;
   root.add(tuftMesh);
  }
+ // ---------- 9c. Mountain grass — slope-aligned alpine & chaparral tufts on the ridges ----------
+ {
+  const rng=seeded(17651);
+  const tex=canvasTex(128,128,(g,w,h)=>{
+   g.clearRect(0,0,w,h);
+   const drawBlade=(bx,by,tx,ty,cx,cy,w0,c0,c1)=>{
+    const N=8,L=[],R=[];
+    for(let i=0;i<=N;i++){
+     const t=i/N,it=1-t;
+     const px=it*it*bx+2*it*t*cx+t*t*tx,py=it*it*by+2*it*t*cy+t*t*ty;
+     const dx=2*it*(cx-bx)+2*t*(tx-cx),dy=2*it*(cy-by)+2*t*(ty-cy);
+     const l=Math.hypot(dx,dy)||1,nx=-dy/l,ny=dx/l;
+     const ww=w0*(1-t)*(.5+.5*(1-t));
+     L.push([px+nx*ww,py+ny*ww]);R.push([px-nx*ww,py-ny*ww]);
+    }
+    const gr=g.createLinearGradient(bx,by,tx,ty);gr.addColorStop(0,c0);gr.addColorStop(1,c1);
+    g.fillStyle=gr;g.beginPath();g.moveTo(L[0][0],L[0][1]);
+    for(let i=1;i<=N;i++)g.lineTo(L[i][0],L[i][1]);
+    for(let i=N;i>=0;i--)g.lineTo(R[i][0],R[i][1]);
+    g.closePath();g.fill();
+   };
+   const tones=['#4a5e2f','#586d36','#687b3d','#788844','#87924c','#9b9757','#b0a260','#c1b06a'];
+   for(let i=0;i<20;i++){
+    const bx=12+rng()*104,lean=(rng()-.5)*58,tx=bx+lean,ty=16+rng()*52;
+    drawBlade(bx,h+3,tx,ty,bx+lean*.22+(rng()-.5)*9,h*(.44+rng()*.1),1.4+rng()*1.4,tones[Math.floor(rng()*tones.length)],tones[Math.floor(rng()*tones.length)]);
+   }
+   for(let i=0;i<25;i++){
+    const bx=10+rng()*108,lean=(rng()-.5)*70,tx=bx+lean,ty=9+rng()*42;
+    const tip=rng()<.4?'#d0bc76':tones[Math.floor(rng()*tones.length)];
+    drawBlade(bx,h+3,tx,ty,bx+lean*.27+(rng()-.5)*11,h*(.42+rng()*.12),1.6+rng()*1.6,tones[Math.floor(rng()*tones.length)],tip);
+   }
+   for(let i=0;i<6;i++){
+    const bx=14+rng()*100,tx=bx+(rng()-.5)*46,ty=8+rng()*28;
+    const col=rng()<.5?'rgba(207,190,128,.95)':'rgba(176,166,109,.92)';
+    g.strokeStyle=col;g.lineWidth=1.15;
+    g.beginPath();g.moveTo(bx,h);g.quadraticCurveTo(bx+(tx-bx)*.3,h*.48,tx,ty);g.stroke();
+    g.fillStyle=col;g.beginPath();g.ellipse(tx,ty,1.7+rng()*1.3,4.4+rng()*2.4,(tx-bx)*.018,0,Math.PI*2);g.fill();
+   }
+  });
+  tex.wrapS=tex.wrapT=THREE.ClampToEdgeWrapping;tex.anisotropy=Math.min(4,MAX_ANISO);
+  const pg=new THREE.PlaneGeometry(1,1,1,1);pg.translate(0,.5,0);
+  const planes=[pg.clone()];
+  if(!lowSpec){const p2=pg.clone();p2.rotateY(Math.PI/3);const p3=pg.clone();p3.rotateY(Math.PI*2/3);planes.push(p2,p3);}
+  else{const p2=pg.clone();p2.rotateY(Math.PI/2);planes.push(p2);}
+  const geo=mergeGeometries(planes,false);
+  {
+   const gp=geo.attributes.position,gc=new Float32Array(gp.count*3);
+   for(let i=0;i<gp.count;i++){const t=clamp(gp.getY(i),0,1),b=.46+.54*Math.sqrt(t);gc[i*3]=b;gc[i*3+1]=b*1.03;gc[i*3+2]=b*.86;}
+   geo.setAttribute('color',new THREE.Float32BufferAttribute(gc,3));
+  }
+  const mat=new THREE.MeshStandardMaterial({map:tex,alphaTest:.36,side:THREE.DoubleSide,roughness:.97,metalness:0,envMapIntensity:.13,vertexColors:true});
+  mat.name='la-mountain-grass';
+  mat.onBeforeCompile=sh=>{
+   sh.uniforms.uTime=grassUniforms.uTime;
+   sh.vertexShader='uniform float uTime;\n'+sh.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+    #ifdef USE_INSTANCING
+     vec2 ip=vec2(instanceMatrix[3][0],instanceMatrix[3][2]);
+     float gust=0.58+0.42*sin(uTime*0.47+ip.x*0.043+ip.y*0.037);
+     float sw=(sin(uTime*1.92+ip.x*.27+ip.y*.34)+0.46*sin(uTime*4.15+ip.x*.88-ip.y*.57))*gust;
+     float tip=uv.y*uv.y;
+     transformed.x+=sw*tip*0.22;
+     transformed.z+=cos(uTime*1.58+ip.x*.23+ip.y*.39)*tip*0.14;
+    #endif`);
+  };
+  mat.customProgramCacheKey=()=>'la-mountain-grass-wind-v1';
+  const target=lowSpec?2600:7200;
+  const mesh=new THREE.InstancedMesh(geo,mat,target);
+  mesh.name='la-mountain-grass';mesh.frustumCulled=false;mesh.castShadow=false;mesh.receiveShadow=true;
+  const dummy=new THREE.Object3D(),colObj=new THREE.Color();
+  const up=new THREE.Vector3(0,1,0),nrm=new THREE.Vector3(),qSlope=new THREE.Quaternion(),qYaw=new THREE.Quaternion();
+  let placed=0,attempts=0;
+  while(placed<target&&attempts<target*38){
+   attempts++;
+   let x,z;
+   const roll=rng();
+   if(roll<.72){x=-560+rng()*1080;z=-625+rng()*445;}
+   else if(roll<.86){x=-590+rng()*170;z=420+rng()*190;}
+   else{x=-300+rng()*850;z=-560+rng()*320;}
+   if(x<BOUNDS.xMin+14||x>BOUNDS.xMax-14||z<BOUNDS.zMin+14||z>BOUNDS.zMax-14)continue;
+   const hill=hillsMain(x,z)+hillsPV(x,z);
+   if(hill<4.5)continue;
+   if(landMask(x,z)<.9)continue;
+   if(inAirport(x,z)||inPort(x,z)||onTerminalIsland(x,z)>.05)continue;
+   if(stadiumMask(x,z)>.03||dodgerMask(x,z)>.03)continue;
+   const gh=groundHeight(x,z);
+   if(gh<seaLevel+2.2||gh>BASE+86)continue;
+   if(beachAmount(x,z,gh)>.22)continue;
+   const q=roadQuery(x,z,gh);
+   if(q.road&&q.dist<q.halfW+2.4)continue;
+   if(slabAt(x,z)||inReserved(x,z,.72))continue;
+   const ri=riverInfo(x,z);if(ri.d<ri.half+ri.bank+1.2)continue;
+   const e=1.5;
+   const gx=(groundHeight(x+e,z)-groundHeight(x-e,z))/(2*e);
+   const gz=(groundHeight(x,z+e)-groundHeight(x,z-e))/(2*e);
+   const slope=Math.hypot(gx,gz);
+   if(slope>1.55)continue;
+   const alt=clamp((gh-BASE-1.5)/30,0,1);
+   const hillW=alt*.64+clamp(slope/.52,0,1)*.74;
+   if(slope<.045&&alt<.12)continue;
+   if(rng()>hillW*.9+.08)continue;
+   nrm.set(-gx,1,-gz).normalize();
+   qSlope.setFromUnitVectors(up,nrm);
+   qYaw.setFromAxisAngle(up,rng()*Math.PI*2);
+   dummy.quaternion.copy(qSlope).multiply(qYaw);
+   const slopeShort=clamp(1-slope*.25,.6,1.08);
+   const w=(.52+rng()*.92)*(1+alt*.2);
+   const hh=(.45+rng()*.78)*slopeShort*(1+alt*.28);
+   dummy.position.set(x,gh-.06,z);
+   dummy.scale.set(w,hh,w);
+   dummy.updateMatrix();
+   mesh.setMatrixAt(placed,dummy.matrix);
+   // chaparral green in shaded folds -> sun-cured golden grass along ridges
+   const dry=clamp(rng()*.3+alt*.5+slope*.15,0,1);
+   const tone=rng();
+   if(dry>.82)colObj.setRGB(.99,.86,.57);
+   else colObj.setRGB(.52+.28*tone+dry*.22,.61+.21*tone+dry*.12,.32+.19*tone+dry*.08);
+   mesh.setColorAt(placed,colObj);
+   placed++;
+  }
+  mesh.count=placed;
+  mesh.instanceMatrix.needsUpdate=true;
+  if(mesh.instanceColor)mesh.instanceColor.needsUpdate=true;
+  root.add(mesh);
+ }
  // ---------- boulders & rock outcrops on the hills and desert buttes ----------
  {
   const rng=seeded(4277);
