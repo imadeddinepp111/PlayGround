@@ -20,6 +20,13 @@ export function buildLosAngelesWorld(ctx){
  const lowSpec=!!isMobile;
  const COUNT=lowSpec?0.6:1.0;
  const BOUNDS={xMin:-600,xMax:690,zMin:-1010,zMax:668};
+ // Terrain grid + road-bench grading dimensions (shared by the terrain mesh builder and height field).
+ const LA_TERRAIN_W=1720,LA_TERRAIN_D=1900,LA_TERRAIN_CX=0,LA_TERRAIN_CZ=-140;
+ const LA_TERRAIN_SEGX=lowSpec?164:300,LA_TERRAIN_SEGZ=lowSpec?184:344;
+ const LA_TERRAIN_STEP=Math.max(LA_TERRAIN_W/LA_TERRAIN_SEGX,LA_TERRAIN_D/LA_TERRAIN_SEGZ);
+ const LA_GRADE_CORE_PAD=LA_TERRAIN_STEP+1.1;
+ const LA_GRADE_FEATHER=lowSpec?15:11;
+ const LA_ROAD_SINK=.11;
  // Northern desert valley (original "Blaine-style" expansion): salt lake, small town,
  // desert air base and Eagle Peak, linked to the city by a highway pass through the hills.
  const DESERT_TOWN={x:-30,z:-782,hx:108,hz:90,y:BASE+8.4};
@@ -269,7 +276,8 @@ export function buildLosAngelesWorld(ctx){
   const raw=rawTerrain(x,z);
   return (seaLevel-7.6)*(1-land)+raw*land;
  }
- function groundHeight(x,z){
+ let roadGradeReady=false;
+ function rawGroundHeight(x,z){
   const b=baseTerrain(x,z);
   const ri=riverInfo(x,z);
   if(ri.d>=RIVER_HALF+RIVER_BANK)return b;
@@ -278,6 +286,10 @@ export function buildLosAngelesWorld(ctx){
   const edge=t*t*(3-2*t);
   const bed=RIVER_BED+Math.max(0,b-BASE)*.25;
   return b+(Math.min(b,bed)-b)*(1-edge);
+ }
+ function groundHeight(x,z){
+  const b=rawGroundHeight(x,z);
+  return roadGradeReady?gradeRoadTerrain(x,z,b):b;
  }
  function beachAmount(x,z,h){
   if(landMask(x,z)<.72)return 0;
@@ -1318,28 +1330,27 @@ export function buildLosAngelesWorld(ctx){
   {id:'inglewood',label:'إنغليوود',x:-150,z:335,rx:66,rz:44,ms:2200},
  ];
 
- // ---------- terrain mesh with vertex colours ----------
- {
-  const W=1720,D=1900,CX=0,CZ=-140;
-  const segX=lowSpec?164:300,segZ=lowSpec?184:344;
-  const geo=new THREE.PlaneGeometry(W,D,segX,segZ);
+ // ---------- terrain mesh with vertex colours (built after the road network so it can be graded) ----------
+ function buildLosAngelesTerrain(){
+  const geo=new THREE.PlaneGeometry(LA_TERRAIN_W,LA_TERRAIN_D,LA_TERRAIN_SEGX,LA_TERRAIN_SEGZ);
   geo.rotateX(-Math.PI/2);
   const pos=geo.attributes.position,uv=geo.attributes.uv;
   const colors=new Float32Array(pos.count*3);
   const c=new THREE.Color(),c2=new THREE.Color();
   const urban=[0.66,0.62,0.55],parkC=[0.36,0.5,0.27],sandC=[0.84,0.76,0.58],hillC=[0.62,0.56,0.38],hillG=[0.4,0.48,0.3],waterC=[0.16,0.28,0.32],concC=[0.64,0.63,0.6];
   for(let i=0;i<pos.count;i++){
-   const x=pos.getX(i)+CX,z=pos.getZ(i)+CZ;
-   const y=groundHeight(x,z);
+   const x=pos.getX(i)+LA_TERRAIN_CX,z=pos.getZ(i)+LA_TERRAIN_CZ;
+   const y=groundHeight(x,z),rawY=rawGroundHeight(x,z);
    pos.setXYZ(i,x,y,z);
    uv.setXY(i,x/17,z/17);
    const land=landMask(x,z),ri=riverInfo(x,z),n1=hash2(x*.07,z*.07),n2=hash2(x*.021+5,z*.021-3);
    let r,g,b;
-   if(y<seaLevel+.25||land<.4){
-    const t=clamp((y+8)/9,0,1);
+   // Biome / beach colours follow the natural pre-grade surface; vertex heights carry the road bench.
+   if(rawY<seaLevel+.25||land<.4){
+    const t=clamp((rawY+8)/9,0,1);
     r=waterC[0]+(0.42-waterC[0])*t;g=waterC[1]+(0.5-waterC[1])*t;b=waterC[2]+(0.46-waterC[2])*t;
    }else{
-    const beach=beachAmount(x,z,y);
+    const beach=beachAmount(x,z,rawY);
     const hill=hillsMain(x,z)+hillsPV(x,z);
     const park=parkAmount(x,z);
     // base urban / dry plain
@@ -1358,14 +1369,14 @@ export function buildLosAngelesWorld(ctx){
      // Palos Verdes stays greener
      const pv=clamp(hillsPV(x,z)/14,0,1);
      hr+=(0.36-hr)*pv*.5;hg+=(0.48-hg)*pv*.5;hb+=(0.3-hb)*pv*.5;
-     if(y>BASE+42){const rock=clamp((y-BASE-42)/45,0,1)*.35;hr+= (0.55-hr)*rock;hg+=(0.52-hg)*rock;hb+=(0.46-hb)*rock;}
+     if(rawY>BASE+42){const rock=clamp((rawY-BASE-42)/45,0,1)*.35;hr+= (0.55-hr)*rock;hg+=(0.52-hg)*rock;hb+=(0.46-hb)*rock;}
      r+=(hr-r)*hm;g+=(hg-g)*hm;b+=(hb-b)*hm;
     }
     if(inAirport(x,z)||inPort(x,z)){
      const pm2=(inPort(x,z)&&!(onTerminalIsland(x,z)>.5&&x>-250&&z<575))?.75:.9;
      r+=(concC[0]-r)*pm2;g+=(concC[1]-g)*pm2;b+=(concC[2]-b)*pm2;
     }
-    if(ri.d<ri.half+ri.bank+2.5&&y>seaLevel-.2){
+    if(ri.d<ri.half+ri.bank+2.5&&rawY>seaLevel-.2){
      const cm=1-smoothstep(ri.half+ri.bank-2,ri.half+ri.bank+2.5,ri.d);
      r+=(concC[0]*.94-r)*cm;g+=(concC[1]*.94-g)*cm;b+=(concC[2]*.94-b)*cm;
     }
@@ -1373,7 +1384,7 @@ export function buildLosAngelesWorld(ctx){
     const bm=clamp(beach*(0.75+n1*.35),0,1);
     if(bm>0){
      r+=(sandC[0]+(n1-.5)*.06-r)*bm;g+=(sandC[1]+(n1-.5)*.05-g)*bm;b+=(sandC[2]+(n2-.5)*.05-b)*bm;
-     const wet=1-smoothstep(seaLevel+.12,seaLevel+1.05,y);
+     const wet=1-smoothstep(seaLevel+.12,seaLevel+1.05,rawY);
      const wf=1-.20*wet*bm;
      r*=wf;g*=wf*1.015;b*=wf*1.04;
      const ripple=.5+.5*Math.sin(x*.42+z*.23+n1*4.2);
@@ -1389,9 +1400,9 @@ export function buildLosAngelesWorld(ctx){
      const n3=hash2(x*.13+2,z*.17-4);
      let dr=.78+(n1-.5)*.11,dg=.65+(n2-.5)*.09,db=.46+(n3-.5)*.08;
      const ld=lakeDist(x,z);
-     const salt=clamp((1.24-ld)/.36,0,1)*(1-smoothstep(BASE+2.0,BASE+6.8,y));
+     const salt=clamp((1.24-ld)/.36,0,1)*(1-smoothstep(BASE+2.0,BASE+6.8,rawY));
      dr+=(.90-dr)*salt*.75;dg+=(.85-dg)*salt*.75;db+=(.76-db)*salt*.75;
-     const pk=clamp((y-(BASE+20))/32,0,1);
+     const pk=clamp((rawY-(BASE+20))/32,0,1);
      dr+=(.50-dr)*pk*.8;dg+=(.45-dg)*pk*.8;db+=(.40-db)*pk*.8;
      const scrub=clamp((n2-.54)*2.4,0,1)*(1-pk)*.6;
      dr+=(.46-dr)*scrub;dg+=(.49-dg)*scrub;db+=(.32-db)*scrub;
@@ -1402,7 +1413,7 @@ export function buildLosAngelesWorld(ctx){
   }
   // exposed rock strata on steep faces, derived from the finished height grid (no extra height samples)
   {
-   const cols=segX+1,rows=segZ+1,dx=W/segX,dz=D/segZ;
+   const cols=LA_TERRAIN_SEGX+1,rows=LA_TERRAIN_SEGZ+1,dx=LA_TERRAIN_W/LA_TERRAIN_SEGX,dz=LA_TERRAIN_D/LA_TERRAIN_SEGZ;
    for(let i=0;i<pos.count;i++){
     const y=pos.getY(i);
     if(y<seaLevel+.35)continue;
@@ -1763,12 +1774,12 @@ export function buildLosAngelesWorld(ctx){
    }
    S[i].bridgeW=w;
   }
-  // vertical profile: ground-hugging road with bench cut; bridges ride a flat deck
+  // vertical profile: follow the terrain centreline (not the uphill shoulder) and smooth the grade;
+  // the terrain mesh + height field are then bench-cut / embanked to meet this exact deck height.
   const deckY=def.deckY!==undefined?def.deckY:7.25;
   for(let i=0;i<=n;i++){
    const p=S[i];
-   const g0=groundHeight(p.x,p.z),gl=groundHeight(p.x+p.nx*hw,p.z+p.nz*hw),gr=groundHeight(p.x-p.nx*hw,p.z-p.nz*hw);
-   const gy=Math.max(g0,gl,gr,baseTerrain(p.x,p.z))+.24;
+   const gy=rawGroundHeight(p.x,p.z)+.22;
    const w=p.bridgeW;
    p.y=gy*(1-w)+deckY*w+(def.lift||0);
   }
@@ -1778,6 +1789,87 @@ export function buildLosAngelesWorld(ctx){
   for(let i=0;i<=n;i++){S[i].y+=.02;}
   const road={def,id:def.id,S,hw,spans:[]};
   ROADS.push(road);
+ }
+
+ // ---- reconcile at-grade road crossings ----
+ // The terrain height field can only sit at one elevation where two surfaces overlap. Roads are
+ // profiled independently from the terrain, so a hilly crossing can disagree by metres and leave
+ // one carriageway floating over a hole. Relax both profiles toward a width-weighted common height
+ // at every non-bridge crossing, feathering the change over a short ramp so longitudinal grades
+ // stay smooth and the terrain bench can meet both decks without burying either one.
+ {
+  const RC=18,grid=new Map(),segs=[];
+  let uid=0;
+  for(let r=0;r<ROADS.length;r++){
+   const S=ROADS[r].S;
+   for(let i=0;i<S.length-1;i++){
+    const a=S[i],b=S[i+1];
+    if(a.bridgeW>.08||b.bridgeW>.08)continue;
+    const entry={r,i,uid:uid++,a,b};
+    segs.push(entry);
+    const x0=Math.floor(Math.min(a.x,b.x)/RC),x1=Math.floor(Math.max(a.x,b.x)/RC);
+    const z0=Math.floor(Math.min(a.z,b.z)/RC),z1=Math.floor(Math.max(a.z,b.z)/RC);
+    for(let cx=x0;cx<=x1;cx++)for(let cz=z0;cz<=z1;cz++){
+     const key=(cx+64)*512+(cz+64);
+     let list=grid.get(key);if(!list){list=[];grid.set(key,list);}
+     list.push(entry);
+    }
+   }
+  }
+  const constraints=[],seen=new Set();
+  for(const s of segs){
+   const ax=s.a.x,az=s.a.z,bx=s.b.x,bz=s.b.z,dx=bx-ax,dz=bz-az;
+   if(Math.abs(dx)+Math.abs(dz)<1e-4)continue;
+   const x0=Math.floor(Math.min(ax,bx)/RC),x1=Math.floor(Math.max(ax,bx)/RC);
+   const z0=Math.floor(Math.min(az,bz)/RC),z1=Math.floor(Math.max(az,bz)/RC);
+   for(let cx=x0;cx<=x1;cx++)for(let cz=z0;cz<=z1;cz++){
+    const list=grid.get((cx+64)*512+(cz+64));if(!list)continue;
+    for(const t of list){
+     if(t.r===s.r||t.uid<=s.uid)continue;
+     const pair=s.uid*100000+t.uid;
+     if(seen.has(pair))continue;
+     seen.add(pair);
+     const cx2=t.a.x,cz2=t.a.z,ex=t.b.x-cx2,ez=t.b.z-cz2;
+     const den=dx*ez-dz*ex;
+     if(Math.abs(den)<1e-6)continue;
+     const qx=cx2-ax,qz=cz2-az;
+     const st=(qx*ez-qz*ex)/den,tu=(qx*dz-qz*dx)/den;
+     if(st<0||st>1||tu<0||tu>1)continue;
+     const r1=s.r,i1=s.i,r2=t.r,i2=t.i;
+     const sr1=ROADS[r1].S, sr2=ROADS[r2].S;
+     constraints.push({r1,i1,st,r2,i2,tu});
+    }
+   }
+  }
+  const RAD=24;
+  function adjustRoad(r,i,t,delta,relax){
+   if(!delta)return;
+   const S=ROADS[r].S;
+   const sCross=S[i].s+(S[i+1].s-S[i].s)*t;
+   let lo=0,hi=S.length-1;
+   while(lo<hi){const mid=(lo+hi)>>1;if(S[mid].s<sCross-RAD)lo=mid+1;else hi=mid;}
+   for(let j=lo;j<S.length&&S[j].s<=sCross+RAD;j++){
+    if(S[j].bridgeW>.05)continue;
+    const u=Math.abs(S[j].s-sCross)/RAD;
+    if(u>=1)continue;
+    const k=1-u*u;const w=k*k;
+    S[j].y+=delta*w*relax;
+   }
+  }
+  for(let pass=0;pass<18;pass++){
+   let maxErr=0;
+   for(const c of constraints){
+    const S1=ROADS[c.r1].S,S2=ROADS[c.r2].S;
+    const A=S1[c.i1],B=S1[c.i1+1],C=S2[c.i2],D=S2[c.i2+1];
+    const y1=A.y+(B.y-A.y)*c.st,y2=C.y+(D.y-C.y)*c.tu;
+    const err=Math.abs(y1-y2);if(err>maxErr)maxErr=err;
+    const w1=ROADS[c.r1].hw,w2=ROADS[c.r2].hw;
+    const target=(y1*w1+y2*w2)/(w1+w2);
+    adjustRoad(c.r1,c.i1,c.st,target-y1,.72);
+    adjustRoad(c.r2,c.i2,c.tu,target-y2,.72);
+   }
+   if(pass>1&&maxErr<.02)break;
+  }
  }
  // register segments into the spatial hash & build geometry
  for(let r=0;r<ROADS.length;r++){
@@ -1795,6 +1887,75 @@ export function buildLosAngelesWorld(ctx){
    }
   }
  }
+
+ // ---------- road-bench grading index ----------
+ // Gives every terrain vertex (and runtime groundHeight lookup) the nearest road deck height with
+ // a flat bench across the carriageway + one grid cell, feathering smoothly into the natural slope.
+ const GRADE_CELL=24;
+ const gradeGrid=new Map();
+ function buildRoadGradeIndex(){
+  for(let r=0;r<ROADS.length;r++){
+   const road=ROADS[r],S=road.S,reach=road.hw+LA_GRADE_CORE_PAD+LA_GRADE_FEATHER;
+   for(let i=0;i<S.length-1;i++){
+    const a=S[i],b=S[i+1];
+    const x0=Math.floor((Math.min(a.x,b.x)-reach)/GRADE_CELL),x1=Math.floor((Math.max(a.x,b.x)+reach)/GRADE_CELL);
+    const z0=Math.floor((Math.min(a.z,b.z)-reach)/GRADE_CELL),z1=Math.floor((Math.max(a.z,b.z)+reach)/GRADE_CELL);
+    for(let cx=x0;cx<=x1;cx++)for(let cz=z0;cz<=z1;cz++){
+     const key=(cx+64)*512+(cz+64);
+     let list=gradeGrid.get(key);if(!list){list=[];gradeGrid.set(key,list);}
+     list.push((r<<16)|i);
+    }
+   }
+  }
+ }
+ function gradeRoadTerrain(x,z,b){
+  const cx=Math.floor(x/GRADE_CELL),cz=Math.floor(z/GRADE_CELL);
+  if(cx<-63||cx>63||cz<-63||cz>63)return b;
+  const list=gradeGrid.get((cx+64)*512+(cz+64));
+  if(!list)return b;
+   const reachPad=LA_GRADE_CORE_PAD+LA_GRADE_FEATHER;
+  let bestEdge=Infinity,bestY=0,bestW=0;
+  for(let k=0;k<list.length;k++){
+   const e=list[k],road=ROADS[e>>16],i=e&65535;
+   const S=road.S,A=S[i],B=S[i+1];
+   const dx=B.x-A.x,dz=B.z-A.z,l2=dx*dx+dz*dz||1e-6;
+   let t=((x-A.x)*dx+(z-A.z)*dz)/l2;t=t<0?0:t>1?1:t;
+   const px=A.x+dx*t,pz=A.z+dz*t,ddx=x-px,ddz=z-pz,d2=ddx*ddx+ddz*ddz;
+   const bw=A.bridgeW+(B.bridgeW-A.bridgeW)*t;
+   const bf=1-smoothstep(.55,.95,bw);
+   if(bf<=0)continue;
+   // Distance to the asphalt edge: picks the road that actually owns this point instead of a wider road's shoulder.
+   const d=Math.sqrt(d2),edge=d-road.hw;
+   if(edge>=reachPad)continue;
+   const y=A.y+(B.y-A.y)*t;
+   const w=(1-smoothstep(LA_GRADE_CORE_PAD,reachPad,Math.max(0,edge)))*bf;
+   if(edge<bestEdge){bestEdge=edge;bestY=y;bestW=w;}
+  }
+  if(bestEdge===Infinity)return b;
+  const target=bestY-LA_ROAD_SINK;
+  return b+(target-b)*clamp(bestW,0,1);
+ }
+ function debugGrade(x,z){
+  const cx=Math.floor(x/GRADE_CELL),cz=Math.floor(z/GRADE_CELL);
+  const list=gradeGrid.get((cx+64)*512+(cz+64))||[];
+  const out=[];
+  for(const e of list){
+   const road=ROADS[e>>16],i=e&65535,S=road.S,A=S[i],B=S[i+1];
+   const dx=B.x-A.x,dz=B.z-A.z,l2=dx*dx+dz*dz||1e-6;
+   let t=((x-A.x)*dx+(z-A.z)*dz)/l2;t=t<0?0:t>1?1:t;
+   const px=A.x+dx*t,pz=A.z+dz*t,d=Math.hypot(x-px,z-pz);
+   const core=road.hw+LA_GRADE_CORE_PAD,reach=core+LA_GRADE_FEATHER;
+   if(d>=reach)continue;
+   const bw=A.bridgeW+(B.bridgeW-A.bridgeW)*t;
+   const w=(1-smoothstep(core,reach,d))*(1-smoothstep(.55,.95,bw));
+   if(w>0)out.push({id:road.def.id,i,d:+d.toFixed(1),core:+core.toFixed(1),w:+w.toFixed(2),y:+(A.y+(B.y-A.y)*t).toFixed(2),bw});
+  }
+  return {raw:+rawGroundHeight(x,z).toFixed(2),graded:+groundHeight(x,z).toFixed(2),hits:out.slice(0,12)};
+ }
+ buildRoadGradeIndex();
+ roadGradeReady=true;
+ buildLosAngelesTerrain();
+
  function roadQuery(x,z,refY){
   const cx=Math.floor(x/CELL),cz=Math.floor(z/CELL);
   if(cx<-63||cx>63||cz<-63||cz>63)return NO_ROAD;
@@ -5583,7 +5744,7 @@ export function buildLosAngelesWorld(ctx){
  flushBuckets();
 
  return {
-  root,colliders,start,groundHeight,roadQuery,surfaceInfo,surfaceGrip,riverInfo,beachAmount,
+  root,colliders,start,groundHeight,roadQuery,surfaceInfo,surfaceGrip,riverInfo,beachAmount,debugGrade,
   zoneAt,audioZones,outOfBounds,isBlocked,minimap,atmosphere,update,setNight,
   stats:{buildings:buildingCount,roads:ROADS.length,autoRoads:AUTO_DEFS.length,traffic:traffic.cars.length,pedestrians:peds.list.length,glassTowers:interiorTowerCount}
  };
