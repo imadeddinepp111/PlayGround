@@ -22,12 +22,15 @@ function installSoftShadowChunk(){
  const pcss=`#if defined( SHADOWMAP_TYPE_PCF )
 			vec2 texelSize = vec2( 1.0 ) / shadowMapSize;
 			float maxRadius = shadowRadius;
+			// Per-pixel disk rotation (interleaved gradient noise) breaks up the spiral aliasing that a
+			// fixed sample pattern leaves in wide penumbras, without adding a single extra tap.
+			float ign = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
 			float blockerSum = 0.0;
 			float blockerCount = 0.0;
 			for ( int i = 0; i < 14; i ++ ) {
 				float fi = float( i ) + 0.5;
 				float r = sqrt( fi / 14.0 ) * maxRadius;
-				float a = fi * 2.39996323;
+				float a = fi * 2.39996323 + ign * 6.2831853;
 				vec2 uv = shadowCoord.xy + vec2( cos( a ), sin( a ) ) * r * texelSize;
 				float d = unpackRGBAToDepth( texture2D( shadowMap, uv ) );
 				if ( d < shadowCoord.z - 0.00018 ) { blockerSum += d; blockerCount += 1.0; }
@@ -37,12 +40,12 @@ function installSoftShadowChunk(){
 			} else {
 				float blockerDist = max( shadowCoord.z - blockerSum / blockerCount, 0.0 );
 				// The shadow frustum spans ~1000 world units: ~7.5 m of occluder height reaches full softness.
-				float penumbra = clamp( 0.65 + blockerDist * 7600.0, 0.65, maxRadius );
+				float penumbra = clamp( 0.72 + blockerDist * 7600.0, 0.72, maxRadius );
 				float lit = 0.0;
 				for ( int i = 0; i < 24; i ++ ) {
 					float fi = float( i ) + 0.5;
 					float r = sqrt( fi / 24.0 ) * penumbra;
-					float a = fi * 2.39996323 + 0.9;
+					float a = fi * 2.39996323 + 0.9 + ign * 6.2831853;
 					vec2 uv = shadowCoord.xy + vec2( cos( a ), sin( a ) ) * r * texelSize;
 					lit += texture2DCompare( shadowMap, uv, shadowCoord.z );
 				}
@@ -129,9 +132,9 @@ const skyMat=new THREE.ShaderMaterial({
 const skyDome=new THREE.Mesh(new THREE.SphereGeometry(1,40,24),skyMat);
 skyDome.scale.setScalar(900);skyDome.renderOrder=-100;skyDome.frustumCulled=false;scene.add(skyDome);
 
-const hemi=new THREE.HemisphereLight(0xa3c8ef,0x77705a,.78);scene.add(hemi);
-const ambient=new THREE.AmbientLight(0xffffff,.055);scene.add(ambient);
-const sunLight=new THREE.DirectionalLight(0xfff0d6,3.35);sunLight.castShadow=true;
+const hemi=new THREE.HemisphereLight(0xa3c8ef,0x7d765f,.76);scene.add(hemi);
+const ambient=new THREE.AmbientLight(0xffffff,.05);scene.add(ambient);
+const sunLight=new THREE.DirectionalLight(0xfff0d6,3.36);sunLight.castShadow=true;
 const shadowRes=isMobile?1024:2048;
 sunLight.shadow.mapSize.set(shadowRes,shadowRes);
 {
@@ -145,6 +148,9 @@ sunLight.shadow.mapSize.set(shadowRes,shadowRes);
 scene.add(sunLight,sunLight.target);
 const SUN_OFFSET=SUN_DIR.clone().multiplyScalar(430);
 const fillLight=new THREE.DirectionalLight(0xa8ccf2,.28);fillLight.position.set(-160,120,140);scene.add(fillLight);
+// Soft warm ground bounce: light reflected off sunlit tarmac and dry grass lifts the undersides,
+// tyre arches and shaded walls just a little, so PCSS penumbras keep detail instead of going flat grey.
+const bounceLight=new THREE.DirectionalLight(0xd6c19a,.16);bounceLight.position.set(70,-95,60);scene.add(bounceLight);
 
 // ===== HDRI image-based lighting (Poly Haven · Kloppenheim 06 Pure Sky · CC0) =====
 // A fast analytic PMREM built from the visible sky shader lights the first frames immediately;
@@ -4643,12 +4649,19 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  // outside tyre work harder while the light inside tyre gives up earlier — this is what gives
  // the car its weighty, progressive breakaway instead of infinite arcade grip.
  const refF=mg*VEH.lr/L,refR=mg*VEH.lf/L;
- const muF=mu*FRONT_GRIP*(1-VEH.loadSens*clamp(Fzf/refF-1,-.55,.8));
- const muR=mu*REAR_GRIP*(1-VEH.loadSens*clamp(Fzr/refR-1,-.55,.8));
+ // lateral load transfer: weight rolls onto the outside tyres as lateral g builds. Because tyre
+ // grip is load-sensitive, the loaded outside gains less than the light inside loses, so each
+ // axle sheds a little total grip — more at the front (stiffer roll bar) for a progressive slide.
+ const latTr=VEH.mass*Math.abs(car.aLat)*VEH.cgHeight/Math.max(VEH.track,1);
+ const latF=clamp(latTr*.54/refF,0,.62),latR=clamp(latTr*.46/refR,0,.62);
+ const muF=mu*FRONT_GRIP*(1-VEH.loadSens*clamp(Fzf/refF-1,-.55,.8))*(1-VEH.loadSens*latF*latF*1.9);
+ const muR=mu*REAR_GRIP*(1-VEH.loadSens*clamp(Fzr/refR-1,-.55,.8))*(1-VEH.loadSens*latR*latR*1.9);
  // ---- brakes, ABS & handbrake ----
  let FxBf=0,FxBr=0;car.absActive=false;
  if(brakeIn>0&&aspeed>.15){
-  const bf=brakeIn*VEH.brakeForce,wantF=bf*.64,wantR=bf*.36;
+  // electronic brake distribution: front share tracks the current axle loads, moving forward under
+  // braking and on descents so the car stays straight and uses all available grip
+  const bf=brakeIn*VEH.brakeForce,frontShare=clamp(Fzf/(Fzf+Fzr)*(1.12+descending*.30),.56,.78),wantF=bf*frontShare,wantR=bf*(1-frontShare);
   // ABS: when requested brake torque would lock a tyre, pulse line pressure so the front keeps steering
   car.absActive=brakeIn>.55&&aspeed>4.5&&(wantF>muF*Fzf*.92||wantR>muR*Fzr*.92);
   if(car.absActive){
@@ -4703,6 +4716,10 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  const FyR=clamp(-muR*Fzr*rearGripMul*tireLateralCurve(alphaR),-latCapR,latCapR)*fade;
  // ---- yaw dynamics + stability assist (off while drifting or right after an impact so collisions can deflect the car) ----
  let Mz=VEH.lf*FyF*Math.cos(delta)-VEH.lr*FyR;
+ // aerodynamic yaw damping + weathervane stability: air loads grow with speed², gently resisting
+ // rapid rotation so fast sweepers feel planted without dulling low-speed rotation
+ const aeroDamp=VEH.yawInertia*.34*smoothstep(14,52,speed)*(smoothstep(20,60,speed)*.5+.5);
+ Mz-=car.yawRate*aeroDamp;
  if(!driftKey&&vf>2.5&&speed>3){
   const assist=mix(1,.10,clamp(car.hitTimer/.24,0,1));
   const gripMax=mu*VEH.g*.90;
@@ -5432,16 +5449,18 @@ function applyLighting(force=false){
  lerpColHex(skyUniforms.uCloudShade,0xa7bccf,NIGHT_COL.cloudShade,n);
  _cA.setHex(a.fog);_cB.setHex(NIGHT_COL.fog);scene.fog.color.copy(_cA.lerp(_cB,n));scene.background.copy(scene.fog.color);
  scene.fog.density=a.fogDensity*(1+n*.28);
- // key light, hemisphere, fill & ambient
- const daySun=3.15,dayHemi=hdriActive?.46:.82,dayAmb=hdriActive?.02:.07,dayFill=hdriActive?.12:.28;
+ // key light, hemisphere, fill, bounce & ambient
+ const daySun=3.36,dayHemi=hdriActive?.44:.76,dayAmb=hdriActive?.018:.05,dayFill=hdriActive?.11:.26;
  sunLight.intensity=daySun*(1-n)+n*.38;
  _cA.setHex(0xfff0d6);_cB.setHex(0x9bb2e2);sunLight.color.copy(_cA.lerp(_cB,n));
  hemi.intensity=dayHemi*(1-n)+n*.42;
  _cA.setHex(0xa3c8ef);_cB.setHex(0x4a6194);hemi.color.copy(_cA.lerp(_cB,n));
- _cA.setHex(0x77705a);_cB.setHex(0x242b42);hemi.groundColor.copy(_cA.lerp(_cB,n));
+ _cA.setHex(0x7d765f);_cB.setHex(0x242b42);hemi.groundColor.copy(_cA.lerp(_cB,n));
  ambient.intensity=dayAmb*(1-n)+n*.11;
  fillLight.intensity=dayFill*(1-n)+n*.18;
  _cA.setHex(0xa8ccf2);_cB.setHex(0x4b62a0);fillLight.color.copy(_cA.lerp(_cB,n));
+ bounceLight.intensity=(hdriActive?.10:.16)*(1-n)+n*.03;
+ _cA.setHex(0xd6c19a);_cB.setHex(0x2a3350);bounceLight.color.copy(_cA.lerp(_cB,n));
  const exposure=a.exposure*(1+n*.24);
  renderer.toneMappingExposure=exposure;
  postFX.setGrade(id==='la'?'la':'island',exposure,n);
