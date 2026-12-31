@@ -2901,6 +2901,140 @@ const grassUniforms={uTime:{value:0}};
  islandRoot.add(grassMesh);
 }
 
+// ===== Alpine & mountain grass: slope-aligned, wind-blown tufts on the island's highlands =====
+function makeTuftGeometry(planesCount){
+ const pg=new THREE.PlaneGeometry(1,1,1,1);pg.translate(0,.5,0);
+ const planes=[];
+ for(let i=0;i<planesCount;i++){const p=pg.clone();p.rotateY(i*Math.PI/planesCount);planes.push(p);}
+ const geo=mergeGeometries(planes,false);
+ const gp=geo.attributes.position,gc=new Float32Array(gp.count*3);
+ for(let i=0;i<gp.count;i++){
+  const t=clamp(gp.getY(i),0,1),b=.46+.54*Math.sqrt(t);
+  gc[i*3]=b;gc[i*3+1]=b*1.03;gc[i*3+2]=b*.88;
+ }
+ geo.setAttribute('color',new THREE.Float32BufferAttribute(gc,3));
+ return geo;
+}
+{
+ const rng=seeded(9341);
+ const alpineTex=canvasTex(128,128,(g,w,h)=>{
+  g.clearRect(0,0,w,h);
+  const drawBlade=(bx,by,tx,ty,cx,cy,w0,c0,c1)=>{
+   const N=8,L=[],R=[];
+   for(let i=0;i<=N;i++){
+    const t=i/N,it=1-t;
+    const px=it*it*bx+2*it*t*cx+t*t*tx,py=it*it*by+2*it*t*cy+t*t*ty;
+    const dx=2*it*(cx-bx)+2*t*(tx-cx),dy=2*it*(cy-by)+2*t*(ty-cy);
+    const l=Math.hypot(dx,dy)||1,nx=-dy/l,ny=dx/l;
+    const ww=w0*(1-t)*(.5+.5*(1-t));
+    L.push([px+nx*ww,py+ny*ww]);R.push([px-nx*ww,py-ny*ww]);
+   }
+   const gr=g.createLinearGradient(bx,by,tx,ty);gr.addColorStop(0,c0);gr.addColorStop(1,c1);
+   g.fillStyle=gr;g.beginPath();g.moveTo(L[0][0],L[0][1]);
+   for(let i=1;i<=N;i++)g.lineTo(L[i][0],L[i][1]);
+   for(let i=N;i>=0;i--)g.lineTo(R[i][0],R[i][1]);
+   g.closePath();g.fill();
+  };
+  const greens=['#3f5e2d','#4f6d33','#5e7839','#6f8642','#526d32','#7d9048','#8d9a50','#a79d5d','#b3a460'];
+  // dense back layer — fine mountain fescue / ryegrass blades
+  for(let i=0;i<22;i++){
+   const bx=12+rng()*104,lean=(rng()-.5)*56,tx=bx+lean,ty=15+rng()*52;
+   const c0=greens[Math.floor(rng()*greens.length)],c1=greens[Math.floor(rng()*greens.length)];
+   drawBlade(bx,h+3,tx,ty,bx+lean*.22+(rng()-.5)*9,h*(.44+rng()*.1),1.5+rng()*1.4,c0,c1);
+  }
+  // front layer with sun-bleached tips & bent seed stalks
+  for(let i=0;i<26;i++){
+   const bx=10+rng()*108,lean=(rng()-.5)*68,tx=bx+lean,ty=9+rng()*42;
+   const c0=greens[Math.floor(rng()*greens.length)],tip=rng()<.35?'#c7bf7b':greens[Math.floor(rng()*greens.length)];
+   drawBlade(bx,h+3,tx,ty,bx+lean*.27+(rng()-.5)*11,h*(.42+rng()*.12),1.7+rng()*1.6,c0,tip);
+  }
+  for(let i=0;i<5;i++){
+   const bx=14+rng()*100,tx=bx+(rng()-.5)*44,ty=8+rng()*28;
+   const col=rng()<.5?'rgba(199,183,121,.95)':'rgba(165,158,101,.92)';
+   g.strokeStyle=col;g.lineWidth=1.15;
+   g.beginPath();g.moveTo(bx,h);g.quadraticCurveTo(bx+(tx-bx)*.3,h*.48,tx,ty);g.stroke();
+   g.fillStyle=col;g.beginPath();g.ellipse(tx,ty,1.7+rng()*1.3,4.5+rng()*2.4,(tx-bx)*.018,0,Math.PI*2);g.fill();
+  }
+ });
+ alpineTex.wrapS=alpineTex.wrapT=THREE.ClampToEdgeWrapping;alpineTex.anisotropy=Math.min(4,MAX_ANISO);
+ const mountainMat=new THREE.MeshStandardMaterial({map:alpineTex,alphaTest:.36,side:THREE.DoubleSide,roughness:.97,metalness:0,envMapIntensity:.13,vertexColors:true});
+ mountainMat.name='mountain-grass-tufts';
+ mountainMat.onBeforeCompile=sh=>{
+  sh.uniforms.uTime=grassUniforms.uTime;
+  sh.vertexShader='uniform float uTime;\n'+sh.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+   #ifdef USE_INSTANCING
+    vec2 ip=vec2(instanceMatrix[3][0],instanceMatrix[3][2]);
+    float gust=0.58+0.42*sin(uTime*0.47+ip.x*0.043+ip.y*0.037);
+    float sw=(sin(uTime*1.92+ip.x*.27+ip.y*.34)+0.46*sin(uTime*4.15+ip.x*.88-ip.y*.57))*gust;
+    float tip=uv.y*uv.y;
+    transformed.x+=sw*tip*0.22;
+    transformed.z+=cos(uTime*1.58+ip.x*.23+ip.y*.39)*tip*0.14;
+   #endif`);
+ };
+ mountainMat.customProgramCacheKey=()=>'mountain-grass-wind-v1';
+ const MTN_TARGET=isMobile?2800:7600;
+ const mGeo=makeTuftGeometry(isMobile?2:3);
+ const mtnMesh=new THREE.InstancedMesh(mGeo,mountainMat,MTN_TARGET);
+ mtnMesh.name='mountain grass';mtnMesh.frustumCulled=false;mtnMesh.castShadow=false;mtnMesh.receiveShadow=true;
+ const dummy=new THREE.Object3D(),colObj=new THREE.Color();
+ const up=new THREE.Vector3(0,1,0),nrm=new THREE.Vector3(),qSlope=new THREE.Quaternion(),qYaw=new THREE.Quaternion();
+ const hillCentres=[[-72,-26],[118,82],[-155,-82],[-298,185],[290,-80]];
+ let placed=0,attempts=0;
+ while(placed<MTN_TARGET&&attempts<MTN_TARGET*42){
+  attempts++;
+  let x,z;
+  if(rng()<.74){
+   const hs=hillCentres[Math.floor(rng()*hillCentres.length)];
+   const a=rng()*Math.PI*2,rr=Math.sqrt(rng());
+   const spread=62+rng()*78;
+   x=hs[0]+Math.cos(a)*rr*spread;z=hs[1]+Math.sin(a)*rr*spread*.82;
+  }else{
+   const a=rng()*Math.PI*2,rf=Math.sqrt(rng())*.9;
+   x=Math.cos(a)*islandRx*rf;z=Math.sin(a)*islandRz*rf;
+  }
+  if((x/islandRx)**2+(z/islandRz)**2>.9)continue;
+  const y=groundHeight(x,z);
+  if(y<seaLevel+1.35||y>23)continue;
+  if(beachAmount(x,z,y)>.22)continue;
+  const q=roadQuery(x,z,y);
+  if(q.dist<roadWidth/2+1.9||q.bridgeW>.05)continue;
+  if(x>DT.x0-.5&&x<DT.x1+.5&&z>DT.z0-.5&&z<DT.z1+.5)continue;
+  const ri=riverInfo(x,z);if(ri.d<ri.half+ri.bank*.58)continue;
+  const e=1.25;
+  const gx=(groundHeight(x+e,z)-groundHeight(x-e,z))/(2*e);
+  const gz=(groundHeight(x,z+e)-groundHeight(x,z-e))/(2*e);
+  const slope=Math.hypot(gx,gz);
+  if(slope>1.5)continue;
+  const alt=clamp((y-(seaLevel+1.35))/11.5,0,1);
+  const hillW=alt*.68+clamp(slope/.52,0,1)*.7;
+  if(slope<.045&&alt<.18)continue;
+  if(rng()>hillW*.9+.08)continue;
+  if(isOccupied(x,z,.75))continue;
+  nrm.set(-gx,1,-gz).normalize();
+  qSlope.setFromUnitVectors(up,nrm);
+  qYaw.setFromAxisAngle(up,rng()*Math.PI*2);
+  dummy.quaternion.copy(qSlope).multiply(qYaw);
+  const slopeShort=clamp(1-slope*.24,.62,1.08);
+  const w=(.5+rng()*.9)*(1+alt*.2);
+  const hh=(.46+rng()*.72)*slopeShort*(1+alt*.3);
+  dummy.position.set(x,y-.055,z);
+  dummy.scale.set(w,hh,w);
+  dummy.updateMatrix();
+  mtnMesh.setMatrixAt(placed,dummy.matrix);
+  // meadow-green in hollows -> olive & golden straw on high sun-baked ridges
+  const dry=clamp(rng()*.35+alt*.48+slope*.14,0,1);
+  const tone=rng();
+  if(dry>.8)colObj.setRGB(.98,.86,.58);
+  else colObj.setRGB(.53+.28*tone+dry*.16,.66+.2*tone+dry*.07,.35+.19*tone+dry*.09);
+  mtnMesh.setColorAt(placed,colObj);
+  placed++;
+ }
+ mtnMesh.count=placed;
+ mtnMesh.instanceMatrix.needsUpdate=true;
+ if(mtnMesh.instanceColor)mtnMesh.instanceColor.needsUpdate=true;
+ islandRoot.add(mtnMesh);
+}
+
 // ===== Static batching: merge all static meshes by material to keep draw calls low =====
 function bakeStatic(){
  staticRoot.updateMatrixWorld(true);
@@ -3860,17 +3994,18 @@ function buildAudio(ctx){
  A.skid=noiseChain(amb,[['bandpass',1200,6],['highpass',600]]);
  A.rush=noiseChain(amb,[['highpass',650,.4],['lowpass',2800,.4]]);
  A.rumble=noiseChain(amb,[['lowpass',150,.7],['highpass',32]],[[.17,.42],[.29,.2]]);
- // --- engine: high-revving flat-plane sports exhaust ---
- // Detuned saw stack + sub-octave triangle + upper harmonic buzz pushed through an asymmetric soft clipper,
- // then shaped by a low body peak, a throttle-driven metallic rasp peak and a rev-dependent low-pass.
- // AM-modulated exhaust turbulence and intake induction noise add the gritty sports-car character.
+ // --- engine: high-revving flat-plane sports V8 ---
+ // Twin-bank saw stack + sub-octave triangle + square bark + upper harmonic saw + sub sine are summed
+ // into an asymmetric soft clipper, then shaped by a low body peak, a mid rasp peak, a 2 kHz presence
+ // peak and a rev-dependent low-pass. Exhaust turbulence, intake induction and a high-rpm scream layer
+ // give the car the hard-edged, motorsport character of a modern GT race engine.
  const shaper=ctx.createWaveShaper();
  {
   const curve=new Float32Array(1024);
   for(let i=0;i<1024;i++){
    const x=i/511.5-1;
-   const y=Math.tanh(x*1.95+.10*x*x+.32*x*x*x);
-   curve[i]=clamp(y/Math.tanh(2.35),-1,1);
+   const y=Math.tanh(x*2.35+.12*x*x+.42*x*x*x);
+   curve[i]=clamp(y/Math.tanh(2.95),-1,1);
   }
   shaper.curve=curve;shaper.oversample='4x';
  }
@@ -3878,44 +4013,78 @@ function buildAudio(ctx){
  oscB=ctx.createOscillator();oscB.type='sawtooth';
  oscC=ctx.createOscillator();oscC.type='triangle';
  oscD=ctx.createOscillator();oscD.type='square';
- const gA=ctx.createGain();gA.gain.value=.44;
- const gB=ctx.createGain();gB.gain.value=.27;
- const gC=ctx.createGain();gC.gain.value=.42;
- const gD=ctx.createGain();gD.gain.value=.055;
- oscA.connect(gA);oscB.connect(gB);oscC.connect(gC);oscD.connect(gD);
- gA.connect(shaper);gB.connect(shaper);gC.connect(shaper);gD.connect(shaper);
+ const oscE=ctx.createOscillator();oscE.type='sawtooth';
+ const oscF=ctx.createOscillator();oscF.type='sine';
+ const gA=ctx.createGain();gA.gain.value=.38;
+ const gB=ctx.createGain();gB.gain.value=.24;
+ const gC=ctx.createGain();gC.gain.value=.27;
+ const gD=ctx.createGain();gD.gain.value=.048;
+ const gE=ctx.createGain();gE.gain.value=.085;
+ const gF=ctx.createGain();gF.gain.value=.17;
+ oscA.connect(gA);oscB.connect(gB);oscC.connect(gC);oscD.connect(gD);oscE.connect(gE);oscF.connect(gF);
+ gA.connect(shaper);gB.connect(shaper);gC.connect(shaper);gD.connect(shaper);gE.connect(shaper);gF.connect(shaper);
  // slight cam-lope vibrato on the firing oscillators
  const vib=ctx.createOscillator();vib.type='sine';vib.frequency.value=4.3;
  const vibAmt=ctx.createGain();vibAmt.gain.value=3.2;
- vib.connect(vibAmt);vibAmt.connect(oscA.detune);vibAmt.connect(oscB.detune);vibAmt.connect(oscD.detune);vib.start();
- // resonant exhaust shaping: deep body -> warm mid honk -> rev-dependent low-pass (luxury GT, not buzzy)
- const engBody=ctx.createBiquadFilter();engBody.type='peaking';engBody.frequency.value=175;engBody.Q.value=1.0;engBody.gain.value=5.4;
- const engRasp=ctx.createBiquadFilter();engRasp.type='peaking';engRasp.frequency.value=950;engRasp.Q.value=1.35;engRasp.gain.value=3.2;
- engFilter=ctx.createBiquadFilter();engFilter.type='lowpass';engFilter.frequency.value=430;engFilter.Q.value=1.05;
+ vib.connect(vibAmt);vibAmt.connect(oscA.detune);vibAmt.connect(oscB.detune);vibAmt.connect(oscD.detune);vibAmt.connect(oscE.detune);vib.start();
+ // resonant exhaust shaping: deep body -> mid rasp -> metallic presence -> rev-dependent low-pass
+ const engBody=ctx.createBiquadFilter();engBody.type='peaking';engBody.frequency.value=105;engBody.Q.value=.95;engBody.gain.value=6.0;
+ const engRasp=ctx.createBiquadFilter();engRasp.type='peaking';engRasp.frequency.value=780;engRasp.Q.value=1.12;engRasp.gain.value=4.0;
+ const engPresence=ctx.createBiquadFilter();engPresence.type='peaking';engPresence.frequency.value=2100;engPresence.Q.value=1.0;engPresence.gain.value=3.0;
+ engFilter=ctx.createBiquadFilter();engFilter.type='lowpass';engFilter.frequency.value=520;engFilter.Q.value=1.15;
+ const engHP=ctx.createBiquadFilter();engHP.type='highpass';engHP.frequency.value=26;engHP.Q.value=.6;
  engGain=ctx.createGain();engGain.gain.value=0;
- shaper.connect(engBody);engBody.connect(engRasp);engRasp.connect(engFilter);engFilter.connect(engGain);engGain.connect(sfx);
+ shaper.connect(engBody);engBody.connect(engRasp);engRasp.connect(engPresence);engPresence.connect(engFilter);engFilter.connect(engHP);engHP.connect(engGain);engGain.connect(sfx);
  // exhaust turbulence: noise band amplitude-modulated at half firing order (lumpy V8 burble)
  const exSrc=ctx.createBufferSource();exSrc.buffer=noiseBuf;exSrc.loop=true;
  const exF=ctx.createBiquadFilter();exF.type='bandpass';exF.frequency.value=120;exF.Q.value=.62;
- const exAM=ctx.createGain();exAM.gain.value=.42;
+ const exAM=ctx.createGain();exAM.gain.value=.44;
  const exAMOsc=ctx.createOscillator();exAMOsc.type='triangle';exAMOsc.frequency.value=30;
- const exAMDepth=ctx.createGain();exAMDepth.gain.value=.34;
+ const exAMDepth=ctx.createGain();exAMDepth.gain.value=.38;
  exAMOsc.connect(exAMDepth);exAMDepth.connect(exAM.gain);
  const exG=ctx.createGain();exG.gain.value=.55;
  exSrc.connect(exF);exF.connect(exAM);exAM.connect(exG);exG.connect(engGain);
  exSrc.start(0,1.3);exAMOsc.start();
  // intake induction roar
  const inSrc=ctx.createBufferSource();inSrc.buffer=noiseBuf;inSrc.loop=true;
- const inF=ctx.createBiquadFilter();inF.type='bandpass';inF.frequency.value=460;inF.Q.value=.8;
+ const inF=ctx.createBiquadFilter();inF.type='bandpass';inF.frequency.value=520;inF.Q.value=.85;
  const inG=ctx.createGain();inG.gain.value=0;
  inSrc.connect(inF);inF.connect(inG);inG.connect(engGain);inSrc.start(0,2.1);
- // upper exhaust/induction roar layer: adds the hard-edged sports-car bark on throttle
+ // upper exhaust/induction scream layer: hard-edged motorsport bark on throttle
  const hiSrc=ctx.createBufferSource();hiSrc.buffer=noiseBuf;hiSrc.loop=true;
- const hiF=ctx.createBiquadFilter();hiF.type='bandpass';hiF.frequency.value=1500;hiF.Q.value=.65;
+ const hiF=ctx.createBiquadFilter();hiF.type='bandpass';hiF.frequency.value=1800;hiF.Q.value=.7;
+ const hiAM=ctx.createGain();hiAM.gain.value=.58;
+ const hiAMOsc=ctx.createOscillator();hiAMOsc.type='sawtooth';hiAMOsc.frequency.value=90;
+ const hiAMDepth=ctx.createGain();hiAMDepth.gain.value=.34;
+ hiAMOsc.connect(hiAMDepth);hiAMDepth.connect(hiAM.gain);hiAMOsc.start();
  const hiG=ctx.createGain();hiG.gain.value=0;
- hiSrc.connect(hiF);hiF.connect(hiG);hiG.connect(engGain);hiSrc.start(0,2.9);
- A.eng={body:engBody,rasp:engRasp,exF,exAM,exAMOsc,exG,inF,inG,hiF,hiG,vib,vibAmt,lastThr:0,lastBov:-99,nextCrackle:0};
- oscA.start();oscB.start();oscC.start();oscD.start();
+ hiSrc.connect(hiF);hiF.connect(hiAM);hiAM.connect(hiG);hiG.connect(engGain);hiSrc.start(0,2.9);
+ A.eng={body:engBody,rasp:engRasp,presence:engPresence,exF,exAM,exAMOsc,exG,inF,inG,hiF,hiAMOsc,hiG,vib,vibAmt,oscE,oscF,lastThr:0,lastBov:-99,nextCrackle:0,startAt:0};
+ oscA.start();oscB.start();oscC.start();oscD.start();oscE.start();oscF.start();
+ // ignition + starter + cold-start rev flare (played once when audio is unlocked)
+ {
+  const t=ctx.currentTime+.02;
+  A.eng.startAt=t;
+  const st=ctx.createOscillator(),stG=ctx.createGain(),stF=ctx.createBiquadFilter();
+  st.type='sawtooth';st.frequency.setValueAtTime(54,t);st.frequency.linearRampToValueAtTime(96,t+.34);st.frequency.linearRampToValueAtTime(120,t+.42);
+  stF.type='bandpass';stF.frequency.value=390;stF.Q.value=2.2;
+  stG.gain.setValueAtTime(.0001,t);stG.gain.exponentialRampToValueAtTime(.045,t+.05);stG.gain.setValueAtTime(.045,t+.3);stG.gain.exponentialRampToValueAtTime(.0001,t+.44);
+  st.connect(stF);stF.connect(stG);stG.connect(sfx);st.start(t);st.stop(t+.46);
+  const crankSrc=ctx.createBufferSource();crankSrc.buffer=noiseBuf;crankSrc.loop=true;crankSrc.loopStart=Math.random()*2;
+  const crankF=ctx.createBiquadFilter();crankF.type='bandpass';crankF.frequency.value=680;crankF.Q.value=1.1;
+  const crankG=ctx.createGain();crankG.gain.setValueAtTime(.0001,t);crankG.gain.exponentialRampToValueAtTime(.018,t+.06);crankG.gain.exponentialRampToValueAtTime(.0001,t+.36);
+  crankSrc.connect(crankF);crankF.connect(crankG);crankG.connect(sfx);crankSrc.start(t);crankSrc.stop(t+.4);
+  // cold-start rev bark: a short, sharp exhaust flare right after the engine catches
+  const rv=ctx.createOscillator(),rvG=ctx.createGain(),rvF=ctx.createBiquadFilter();
+  rv.type='sawtooth';rv.frequency.setValueAtTime(54,t+.34);rv.frequency.exponentialRampToValueAtTime(196,t+.58);rv.frequency.exponentialRampToValueAtTime(118,t+.94);
+  rvF.type='lowpass';rvF.frequency.setValueAtTime(900,t+.34);rvF.frequency.exponentialRampToValueAtTime(2300,t+.56);rvF.frequency.exponentialRampToValueAtTime(700,t+.96);rvF.Q.value=1.2;
+  rvG.gain.setValueAtTime(.0001,t+.34);rvG.gain.exponentialRampToValueAtTime(.075,t+.46);rvG.gain.exponentialRampToValueAtTime(.0001,t+.98);
+  rv.connect(rvF);rvF.connect(rvG);rvG.connect(sfx);rv.start(t+.34);rv.stop(t+1.0);
+  const barkSrc=ctx.createBufferSource();barkSrc.buffer=noiseBuf;barkSrc.loop=true;
+  const barkF=ctx.createBiquadFilter();barkF.type='bandpass';barkF.frequency.setValueAtTime(420,t+.36);barkF.frequency.exponentialRampToValueAtTime(1250,t+.56);barkF.frequency.exponentialRampToValueAtTime(350,t+.95);barkF.Q.value=.9;
+  const barkG=ctx.createGain();barkG.gain.setValueAtTime(.0001,t+.34);barkG.gain.exponentialRampToValueAtTime(.045,t+.47);barkG.gain.exponentialRampToValueAtTime(.0001,t+.92);
+  barkSrc.connect(barkF);barkF.connect(barkG);barkG.connect(sfx);barkSrc.start(t+.34);barkSrc.stop(t+.96);
+ }
  // --- bird / gull bus with a light forest echo ---
  const birdBus=ctx.createGain();birdBus.gain.value=.55;
  const birdDelay=ctx.createDelay(.6);birdDelay.delayTime.value=.19;
@@ -4025,30 +4194,46 @@ function updateAudio(dt=0){
  audio.master.gain.setTargetAtTime(on?1.0:0,t,.12);
  if(!on)return;
  const spd=Math.hypot(car.vx,car.vz),spdN=clamp(spd/62,0,1);
- // engine note follows rpm: deep, rich luxury-sport V8 — weighty low-mid growl with a refined top-end
+ // engine note follows rpm: high-revving flat-plane V8 — chesty low-end growl, hard induction
+ // honk and a metallic upper scream on throttle.
  const rpm=car.rpm||900,thr=car.throttle||0,shiftCut=car.shiftTimer>0;
- const cut=shiftCut?.32:1,rpmN=clamp((rpm-900)/6800,0,1);
- const f=12+rpm*.0395; // firing order: ~48 Hz at idle, ~304 Hz at redline (deeper, heavier voice)
- oscA.frequency.setTargetAtTime(f,t,.03);
- oscB.frequency.setTargetAtTime(f*1.0055,t,.03);
- oscC.frequency.setTargetAtTime(Math.max(31,f*.5),t,.032);
- if(oscD)oscD.frequency.setTargetAtTime(f*2.004+spd*.12,t,.034);
- engFilter.frequency.setTargetAtTime((260+rpm*.16+thr*1250+spd*8)*(shiftCut?.44:1),t,.045);
+ const cut=shiftCut?.3:1,rpmN=clamp((rpm-900)/6800,0,1);
+ let startup=1;
+ if(audio.eng&&audio.eng.startAt){
+  const since=t-audio.eng.startAt;
+  if(since<.32)startup=0;
+  else if(since<.86)startup=clamp((since-.32)/.54,0,1);
+  else audio.eng.startAt=0;
+ }
+ const f=13+rpm*.041; // ~50 Hz at idle, ~317 Hz at redline
+ oscA.frequency.setTargetAtTime(f,t,.032);
+ oscB.frequency.setTargetAtTime(f*1.006,t,.032);
+ oscC.frequency.setTargetAtTime(Math.max(31,f*.5),t,.034);
+ if(oscD)oscD.frequency.setTargetAtTime(f*2.003+spd*.12,t,.036);
  if(audio.eng){
   const E=audio.eng;
-  E.body.frequency.setTargetAtTime(110+rpm*.017+thr*25,t,.06);
-  E.body.gain.setTargetAtTime(4.8+rpmN*1.8+thr*1.6,t,.06);
-  E.rasp.frequency.setTargetAtTime(420+rpm*.15+thr*340,t,.06);
-  E.rasp.gain.setTargetAtTime(2.1+rpmN*2.3+thr*3.2,t,.07);
-  E.exF.frequency.setTargetAtTime(60+rpm*.036+thr*55,t,.05);
+  if(E.oscE)E.oscE.frequency.setTargetAtTime(f*2.012,t,.034);
+  if(E.oscF)E.oscF.frequency.setTargetAtTime(Math.max(26,f*.5*.996),t,.04);
+  engFilter.frequency.setTargetAtTime((300+rpm*.23+thr*1750+spd*10)*(shiftCut?.4:1),t,.045);
+  engFilter.Q.setTargetAtTime(1.05+thr*.35+rpmN*.22,t,.08);
+  E.body.frequency.setTargetAtTime(88+rpm*.016+thr*32,t,.06);
+  E.body.gain.setTargetAtTime(5.6+rpmN*2.3+thr*2.0,t,.06);
+  E.rasp.frequency.setTargetAtTime(420+rpm*.17+thr*500,t,.06);
+  E.rasp.gain.setTargetAtTime(2.3+rpmN*2.9+thr*4.0,t,.07);
+  if(E.presence){E.presence.frequency.setTargetAtTime(1550+rpm*.11+thr*780,t,.07);E.presence.gain.setTargetAtTime(1.4+rpmN*2.1+thr*2.7,t,.08);}
+  E.exF.frequency.setTargetAtTime(55+rpm*.032+thr*65,t,.05);
   E.exAMOsc.frequency.setTargetAtTime(Math.max(24,f*.5),t,.04);
-  E.exG.gain.setTargetAtTime((.28+rpmN*.42+thr*.28)*cut,t,.05);
-  E.inF.frequency.setTargetAtTime(300+rpm*.13+thr*280,t,.05);
-  E.inG.gain.setTargetAtTime((.025+thr*(.085+.095*rpmN))*cut,t,.055);
-  if(E.hiF){E.hiF.frequency.setTargetAtTime(950+rpm*.18+thr*700,t,.055);E.hiG.gain.setTargetAtTime((thr*.075+rpmN*.03)*(shiftCut?.25:1),t,.055);}
-  if(E.vibAmt)E.vibAmt.gain.setTargetAtTime(2.0+(1-rpmN)*2.6+thr*1.1,t,.12);
+  E.exG.gain.setTargetAtTime((.3+rpmN*.46+thr*.34)*cut,t,.05);
+  E.inF.frequency.setTargetAtTime(320+rpm*.15+thr*360,t,.05);
+  E.inG.gain.setTargetAtTime((.03+thr*(.1+.125*rpmN))*cut,t,.055);
+  if(E.hiF){
+   E.hiF.frequency.setTargetAtTime(1000+rpm*.21+thr*850,t,.055);
+   E.hiG.gain.setTargetAtTime((thr*.105+rpmN*.048)*(shiftCut?.22:1),t,.055);
+  }
+  if(E.hiAMOsc)E.hiAMOsc.frequency.setTargetAtTime(Math.max(34,f),t,.04);
+  if(E.vibAmt)E.vibAmt.gain.setTargetAtTime(2.4+(1-rpmN)*2.8+thr*1.3,t,.12);
  }
- const eGain=(.06+rpmN*.06+thr*(.10+.085*rpmN)+spdN*.022)*cut;
+ const eGain=(.082+rpmN*.082+thr*(.118+.108*rpmN)+spdN*.026)*cut*startup;
  engGain.gain.setTargetAtTime(eGain,t,.04);
  // lift-off turbo blow-off and overrun crackles from the sport exhaust
  if(dt>0&&audio.eng){
@@ -4114,8 +4299,42 @@ function updateAudio(dt=0){
   }
  }
 }
+let hornOsc1=null,hornOsc2=null,hornGain=null;
+function startHorn(){
+ if(!soundOn||paused)return;
+ unlockAudio();
+ if(!audioCtx||!audio)return;
+ try{
+  if(!hornGain){
+   const out=audioCtx.createGain();out.gain.value=0;
+   const sum=audioCtx.createGain();sum.gain.value=.5;
+   const lp=audioCtx.createBiquadFilter();lp.type='lowpass';lp.frequency.value=2500;lp.Q.value=.85;
+   const sh=audioCtx.createWaveShaper();
+   const curve=new Float32Array(256);
+   for(let i=0;i<256;i++){const x=i/127.5-1;curve[i]=Math.tanh(x*1.75)/Math.tanh(1.75);}
+   sh.curve=curve;
+   hornOsc1=audioCtx.createOscillator();hornOsc1.type='sawtooth';hornOsc1.frequency.value=392;
+   hornOsc2=audioCtx.createOscillator();hornOsc2.type='square';hornOsc2.frequency.value=494;
+   const g1=audioCtx.createGain();g1.gain.value=.55;
+   const g2=audioCtx.createGain();g2.gain.value=.32;
+   hornOsc1.connect(g1);hornOsc2.connect(g2);g1.connect(sum);g2.connect(sum);
+   sum.connect(lp);lp.connect(sh);sh.connect(out);out.connect(audio.sfx);
+   hornOsc1.start();hornOsc2.start();
+   hornGain=out;
+  }
+  const t=audioCtx.currentTime;
+  hornGain.gain.cancelScheduledValues(t);
+  hornGain.gain.setTargetAtTime(.085,t,.015);
+ }catch(e){}
+}
+function stopHorn(){
+ if(!hornGain||!audioCtx)return;
+ try{const t=audioCtx.currentTime;hornGain.gain.cancelScheduledValues(t);hornGain.gain.setTargetAtTime(0,t,.045);}catch(e){}
+}
 if(soundBtnEl)soundBtnEl.addEventListener('click',()=>{
- unlockAudio();soundOn=!soundOn;soundBtnEl.style.opacity=soundOn?'1':'.45';soundBtnEl.textContent=soundOn?'♫':'♪';showToast(soundOn?'الصوت مفعّل':'الصوت مكتوم',1300);
+ unlockAudio();soundOn=!soundOn;
+ if(!soundOn)stopHorn();
+ soundBtnEl.style.opacity=soundOn?'1':'.45';soundBtnEl.textContent=soundOn?'♫':'♪';showToast(soundOn?'الصوت مفعّل':'الصوت مكتوم',1300);
 });
 
 // ===== Input handling =====
@@ -4143,7 +4362,7 @@ if(rootEl.classList.contains('touch')&&innerHeight>innerWidth){
 function setPaused(v){
  paused=v;
  if(pauseScreenEl)pauseScreenEl.classList.toggle('open',paused);
- if(paused){keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;}
+ if(paused){keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;stopHorn();}
 }
 function resetCar(quiet=false){
  const s=START;const sfy=s.y!==undefined?s.y:groundHeight(s.x,s.z);
@@ -4171,9 +4390,10 @@ addEventListener('keydown',e=>{
  else if(e.code==='KeyM')switchMap(activeMapId==='island'?'la':'island');
  else if(e.code==='KeyF')setFXEnabled(!fxEnabled);
  else if(e.code==='KeyN')toggleNight();
+ else if(e.code==='KeyH')startHorn();
 });
-addEventListener('keyup',e=>{keys.delete(e.code);});
-addEventListener('blur',()=>{keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;});
+addEventListener('keyup',e=>{if(e.code==='KeyH')stopHorn();keys.delete(e.code);});
+addEventListener('blur',()=>{keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;stopHorn();});
 // ===== Camera controls: wheel / pinch to zoom, drag to orbit, double-click to reset =====
 const camPointers=new Map();
 let camPinchDist=0;
@@ -4318,9 +4538,12 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  const slopeMag=Math.hypot(slopeF,slopeR);
  const offRoadNow=!surf.onRoad&&!surf.slab;
  const steep=clamp((slopeMag-.16)/.78,0,1);
- // loose hillsides still shed a little grip, but enough tread remains to climb canyon trails without sliding off
- const slopeGrip=1-(offRoadNow?.20:.10)*steep;
+ // loose hillsides shed a little grip, but tread and AWD still find purchase to climb canyon trails
+ const slopeGrip=1-(offRoadNow?.14:.08)*steep;
  const mu=ginfo.mu*slopeGrip;
+ // forward component of gravity along the chassis (positive = facing downhill)
+ const gradeF=-slopeF/Math.sqrt(1+slopeF*slopeF);
+ const descending=clamp(gradeF*Math.sign(vf||1),0,.75);
  car.slopeGrip=slopeGrip;
  // Slight front-biased understeer balance (front axle steers, rear axle puts power down).
  const FRONT_GRIP=.97,REAR_GRIP=1.03;
@@ -4371,15 +4594,19 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  if(car.shiftTimer<=0&&car.gear>0){
   const lowerRpmFor=g=>aspeed/VEH.wheelRadius*60/(2*Math.PI)*VEH.gears[g-1]*VEH.finalDrive;
   if(car.rpm>VEH.upshiftRpm&&car.gear<VEH.gears.length&&driveIn>.05){car.gear++;car.shiftTimer=.19;}
-  else if(car.gear>1&&(car.rpm<VEH.downshiftRpm||(driveIn>.82&&car.rpm<3350&&lowerRpmFor(car.gear-1)<6300))&&lowerRpmFor(car.gear-1)<VEH.upshiftRpm*.97){car.gear--;car.shiftTimer=.15;}
+  else if(car.gear>1&&(car.rpm<VEH.downshiftRpm||(driveIn>.82&&car.rpm<3350)||(driveIn<.06&&descending>.12&&car.rpm<3500))&&lowerRpmFor(car.gear-1)<VEH.upshiftRpm*.97){car.gear--;car.shiftTimer=.15;}
  }
  // ---- engine torque, drive force & engine braking ----
  const torque=engineTorque(car.rpm)*driveIn;
  const cut=car.shiftTimer>0?.08:1;
  let driveForce=torque*totalRatio*VEH.efficiency/VEH.wheelRadius*cut;
+ // low-range torque multiplication for trail work — lets the car pull cleanly up steep loose grades
+ const trailLow=offRoadNow?1+.26*(1-smoothstep(3,18,aspeed)):1;
+ driveForce*=trailLow;
  if(car.gear>0&&vf>VEH.maxSpeed)driveForce=Math.min(0,driveForce);
  if(car.gear===-1&&vf<-VEH.maxReverse)driveForce=Math.max(0,driveForce);
- if(driveIn<.05&&aspeed>.6)driveForce-=Math.sign(vf)*engineTorque(car.rpm)*.115*absRatio*VEH.efficiency/VEH.wheelRadius;
+ // engine braking is boosted on descents so the car stays composed on long hill drops
+ if(driveIn<.05&&aspeed>.6)driveForce-=Math.sign(vf)*engineTorque(car.rpm)*.115*absRatio*VEH.efficiency/VEH.wheelRadius*(1+descending*2.35);
  // ---- vertical loads: static + aerodynamic downforce + longitudinal weight transfer ----
  const mg=VEH.mass*VEH.g,L=VEH.wheelbase;
  const downforce=VEH.downforceK*aspeed*aspeed; // plants the car at speed like a real GT
@@ -4610,11 +4837,17 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
   if(activeMapId==='la'&&LA&&LA.isBlocked(xx,zz,q,car.y))return true;
   return groundHeight(xx,zz)<seaLevel-.16;
  };
- if(blocked(nx,nz)){
+ // full-body boundary test: all four fenders must stay on the safe side of sea walls, bridge parapets & map edges
+ const blockedPose=(xx,zz)=>{
+  if(blocked(xx,zz))return true;
+  for(const [pLat,pLon] of CAR_PTS)if(blocked(xx+fx*pLon+rx*pLat,zz+fz*pLon+rz*pLat))return true;
+  return false;
+ };
+ if(blockedPose(nx,nz)){
   const ox=car.x,oz=car.z;
   // locate the boundary on this substep's move, then average the open directions → smooth inward normal
   let lo=0,hi=1;
-  for(let it=0;it<7;it++){const md=(lo+hi)/2;if(blocked(ox+(nx-ox)*md,oz+(nz-oz)*md))hi=md;else lo=md;}
+  for(let it=0;it<7;it++){const md=(lo+hi)/2;if(blockedPose(ox+(nx-ox)*md,oz+(nz-oz)*md))hi=md;else lo=md;}
   const bx=ox+(nx-ox)*lo,bz=oz+(nz-oz)*lo;
   let nX=0,nZ=0;
   for(let k=0;k<12;k++){
@@ -4647,8 +4880,8 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
   const dxs=nx-bx,dzs=nz-bz,txs=-nZ,tzs=nX;
   const ts=dxs*txs+dzs*tzs;
   let sx2=bx+txs*ts+nX*.03,sz2=bz+tzs*ts+nZ*.03;
-  if(blocked(sx2,sz2)){sx2=bx+nX*.03;sz2=bz+nZ*.03;}
-  if(blocked(sx2,sz2)){sx2=ox;sz2=oz;}
+  if(blockedPose(sx2,sz2)){sx2=bx+nX*.03;sz2=bz+nZ*.03;}
+  if(blockedPose(sx2,sz2)){sx2=ox;sz2=oz;}
   nx=sx2;nz=sz2;
   const qb=roadQuery(bx,bz);
   const rail=qb.bridgeW>.04&&qb.dist>(qb.width||roadWidth)/2-.8;
@@ -4703,21 +4936,28 @@ function spawnExhaust(mode){
  if(mode==='pop')playBackfireSound();
 }
 function updateVehicle(dt,time){
- const thr=(keys.has('KeyW')||keys.has('ArrowUp')||input.gas)?1:0;
- const brk=(keys.has('KeyS')||keys.has('ArrowDown')||input.brake)?1:0;
+ const thrRaw=(keys.has('KeyW')||keys.has('ArrowUp')||input.gas)?1:0;
+ const brkRaw=(keys.has('KeyS')||keys.has('ArrowDown')||input.brake)?1:0;
  const driftKey=keys.has('Space')||input.drift;
+ // progressive pedal map: quick sport throttle tip-in, faster brake bite, gentle release
+ const thrRate=thrRaw>car.throttle?15:8.5;
+ const brkRate=brkRaw>car.brake?20:10;
+ car.throttle+=(thrRaw-car.throttle)*Math.min(1,dt*thrRate);
+ car.brake+=(brkRaw-car.brake)*Math.min(1,dt*brkRate);
+ if(Math.abs(car.throttle-thrRaw)<.002)car.throttle=thrRaw;
+ if(Math.abs(car.brake-brkRaw)<.002)car.brake=brkRaw;
+ const thr=car.throttle,brk=car.brake;
  // Positive steer input must rotate the car toward screen-right (negative yaw in three.js): left key → +yaw, right key → −yaw.
  const steerIn=clamp(((keys.has('KeyA')||keys.has('ArrowLeft')||input.left)?1:0)-((keys.has('KeyD')||keys.has('ArrowRight')||input.right)?1:0),-1,1);
- car.throttle=thr;car.brake=brk;
  if(car.hitTimer>0)car.hitTimer=Math.max(0,car.hitTimer-dt);
  const fastSteer=driftKey||Math.abs(car.slipAngle)>.08;
  const spdSteer=Math.hypot(car.vx,car.vz);
  // GTA-style steering weight: lock comes in a touch slower at speed, and releasing the key lets
  // caster/kingpin self-centre the front wheels (faster when sliding so counter-steer snaps back cleanly).
  const speedWeight=1-.42*clamp(spdSteer/58,0,1);
- const steerRate=steerIn!==0?(fastSteer?15:7.2*speedWeight+2.0):(fastSteer?16:11.5);
+ const steerRate=steerIn!==0?(fastSteer?16:8.4*speedWeight+2.5):(fastSteer?17:12.5);
  car.steer+=(steerIn-car.steer)*Math.min(1,dt*steerRate);
- if(steerIn===0&&!fastSteer&&spdSteer>2)car.steerAngle*=Math.exp(-dt*(.9+spdSteer*.035));
+ if(steerIn===0&&!fastSteer&&spdSteer>2)car.steerAngle*=Math.exp(-dt*(.85+spdSteer*.032));
  stepImpact=0;
  const substeps=Math.min(10,Math.max(1,Math.ceil(dt*180)));
  const h=dt/substeps;
