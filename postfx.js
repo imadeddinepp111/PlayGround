@@ -4,8 +4,9 @@ import * as THREE from 'three';
 // MADAR — cinematic post processing
 // 1) HDR scene pass (linear HalfFloat target with depth)
 // 2) Bright-pass + separable gaussian bloom (soft highlight glow / halation)
-// 3) Depth-of-field lens blur focused on the car + radial speed streaks at edge of frame
-// 4) Filmic ACES tone map, white balance, split-tone colour grade, vignette & fine grain
+// 3) Very subtle far-field lens feathering (keeps distant city/hills crisp) + edge speed streaks
+// 4) Filmic ACES tone map, white balance, split-tone colour grade, gentle vignette & fine grain
+// 5) Lightweight FXAA pass so geometry/foliage edges stay smooth on phones and desktops
 // A compact, dependency-free pipeline designed to stay fast on phones.
 // =====================================================================================
 
@@ -48,6 +49,35 @@ void main(){
   c+=(texture2D(tDiffuse,vUv+uStep*1.384615).rgb+texture2D(tDiffuse,vUv-uStep*1.384615).rgb)*0.316216;
   c+=(texture2D(tDiffuse,vUv+uStep*3.230769).rgb+texture2D(tDiffuse,vUv-uStep*3.230769).rgb)*0.070270;
   gl_FragColor=vec4(c,1.0);
+}`;
+
+const FXAA_FRAG = /* glsl */`
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D tDiffuse;
+uniform vec2 uTexel;
+float fxaaLuma(vec3 c){return dot(c,vec3(0.299,0.587,0.114));}
+void main(){
+  vec3 rgbM=texture2D(tDiffuse,vUv).rgb;
+  vec3 rgbNW=texture2D(tDiffuse,vUv+vec2(-1.0,-1.0)*uTexel).rgb;
+  vec3 rgbNE=texture2D(tDiffuse,vUv+vec2( 1.0,-1.0)*uTexel).rgb;
+  vec3 rgbSW=texture2D(tDiffuse,vUv+vec2(-1.0, 1.0)*uTexel).rgb;
+  vec3 rgbSE=texture2D(tDiffuse,vUv+vec2( 1.0, 1.0)*uTexel).rgb;
+  float lumaM=fxaaLuma(rgbM),lumaNW=fxaaLuma(rgbNW),lumaNE=fxaaLuma(rgbNE),lumaSW=fxaaLuma(rgbSW),lumaSE=fxaaLuma(rgbSE);
+  float lumaMin=min(lumaM,min(min(lumaNW,lumaNE),min(lumaSW,lumaSE)));
+  float lumaMax=max(lumaM,max(max(lumaNW,lumaNE),max(lumaSW,lumaSE)));
+  // Flat / low-contrast pixels skip the directional search entirely (saves work on phones and keeps textures crisp).
+  if(lumaMax-lumaMin<max(0.031,lumaMax*0.115)){gl_FragColor=vec4(rgbM,1.0);return;}
+  vec2 dir;
+  dir.x=-((lumaNW+lumaNE)-(lumaSW+lumaSE));
+  dir.y=((lumaNW+lumaSW)-(lumaNE+lumaSE));
+  float dirReduce=max((lumaNW+lumaNE+lumaSW+lumaSE)*0.03125,0.0078125);
+  float rcpDirMin=1.0/(min(abs(dir.x),abs(dir.y))+dirReduce);
+  dir=clamp(dir*rcpDirMin,vec2(-8.0),vec2(8.0))*uTexel;
+  vec3 rgbA=0.5*(texture2D(tDiffuse,vUv+dir*(1.0/3.0-0.5)).rgb+texture2D(tDiffuse,vUv+dir*(2.0/3.0-0.5)).rgb);
+  vec3 rgbB=rgbA*0.5+0.25*(texture2D(tDiffuse,vUv+dir*-0.5).rgb+texture2D(tDiffuse,vUv+dir*0.5).rgb);
+  float lumaB=fxaaLuma(rgbB);
+  gl_FragColor=vec4((lumaB<lumaMin||lumaB>lumaMax)?rgbA:rgbB,1.0);
 }`;
 
 const COMPOSITE_FRAG = /* glsl */`
@@ -197,7 +227,7 @@ vec4 traceSSR(vec2 uv,float centerD,float aspect){
     }
   }
   if(hitW<0.001) return vec4(0.0);
-  float distFade=1.0-smoothstep(64.0,108.0,linD);
+  float distFade=1.0-smoothstep(52.0,92.0,linD);
   // Roughness proxy: flat glossy tarmac / paint has little local contrast, while grass, trees and
   // clutter carry strong high-frequency luminance detail. Organic surfaces therefore receive only a
   // faint grazing sheen instead of a mirror-like wash, keeping their texture crisp.
@@ -211,7 +241,7 @@ vec4 traceSSR(vec2 uv,float centerD,float aspect){
   // green-dominant receivers (lawns, meadows, hedges) are matte dielectrics, not wet tarmac
   float greenish=clamp((cC.g-max(cC.r,cC.b))/max(lumaC,0.05)*2.6,0.0,1.0);
   float smoothMask=(1.0-smoothstep(0.16,0.7,detail)*0.94)*(1.0-greenish*0.95);
-  float weight=clamp(fresnel*upMask*uSSR*hitW*distFade*smoothMask,0.0,0.72);
+  float weight=clamp(fresnel*upMask*uSSR*hitW*distFade*smoothMask,0.0,0.68);
   return vec4(hitCol,weight);
 }
 void main(){
@@ -223,18 +253,19 @@ void main(){
   vec2 caOff=centered*r2*uChroma;
   vec3 sharp=sampleSceneCA(uv,caOff);
 
-  // ---- depth of field: sharp around the car, creamy falloff into distance ----
+  // ---- subtle far-field lens feathering: only the extreme horizon softens, the city & hills stay crisp ----
   float centerD=linDepth(texture2D(tDepth,uv).x);
-  float coc=smoothstep(uFocus+uFocusRange,uFocus+uFocusRange*3.4,centerD)*uDof;
-  float radius=coc*(uResolution.y/900.0)*2.55;
+  float farStart=uFocus+uFocusRange*3.2;
+  float farEnd=uFocus+uFocusRange*7.5;
+  float coc=smoothstep(farStart,farEnd,centerD)*uDof;
+  float radius=coc*(uResolution.y/900.0)*0.95;
   vec3 col=sharp;
   if(radius>0.06){
-    float rot=hash21(uv*uResolution)*6.2831853;
     vec3 acc=sharp;float wsum=1.0;
     for(int i=0;i<TAPS;i++){
       float fi=float(i)+0.5;
       float rr=sqrt(fi/float(TAPS))*radius;
-      float a=fi*2.39996323+rot;
+      float a=fi*2.39996323;
       vec2 suv=uv+vec2(cos(a),sin(a))*rr/uResolution;
       float sd=linDepth(texture2D(tDepth,suv).x);
       // keep sharp foreground (e.g. the car) from bleeding into defocused areas
@@ -270,11 +301,11 @@ void main(){
 
   // ---- bloom / halation: tight emissive core + medium glow + wide cinematic atmosphere ----
   vec3 bloom=sampleBloomMip(tBloom0,uv,uBloomTexel0)*0.50;
-  bloom+=sampleBloomMip(tBloom1,uv,uBloomTexel1)*0.34;
-  bloom+=sampleBloomMip(tBloom2,uv,uBloomTexel2)*0.26;
+  bloom+=sampleBloomMip(tBloom1,uv,uBloomTexel1)*0.30;
+  bloom+=sampleBloomMip(tBloom2,uv,uBloomTexel2)*0.20;
 #if BLOOM_LEVELS > 3
   // very wide desktop-only mip wraps bright sun, chrome and neon in a soft photographic veil
-  bloom+=sampleBloomMip(tBloom3,uv,uBloomTexel3)*0.18;
+  bloom+=sampleBloomMip(tBloom3,uv,uBloomTexel3)*0.10;
 #endif
   col+=bloom*uBloom*vec3(1.0,0.945,0.875);
 
@@ -320,8 +351,8 @@ const GRADES = {
     lift: 0.022, fade: 0.012,
     shadowTint: [-0.014, 0.008, 0.030], highlightTint: [0.032, 0.016, -0.010],
     highlightDesat: 0.08,
-    bloom: 0.54, bloomThreshold: 0.90, bloomKnee: 0.58, nightBloom: 0.85, nightThreshold: 0.20,
-    vignette: 0.27, grain: 0.024, chroma: 0.0022,
+    bloom: 0.52, bloomThreshold: 0.90, bloomKnee: 0.58, nightBloom: 0.85, nightThreshold: 0.20,
+    vignette: 0.25, grain: 0.009, chroma: 0.0008,
     dof: 1.0, focusRange: 11.0, ssr: 0.52
   },
   la: {
@@ -332,9 +363,9 @@ const GRADES = {
     lift: 0.018, fade: 0.006,
     shadowTint: [-0.020, 0.006, 0.042], highlightTint: [0.026, 0.014, -0.007],
     highlightDesat: 0.22,
-    bloom: 0.54, bloomThreshold: 0.88, bloomKnee: 0.58, nightBloom: 0.66, nightThreshold: 0.16,
-    vignette: 0.22, grain: 0.016, chroma: 0.0018,
-    dof: 1.12, focusRange: 12.0, ssr: 0.58
+    bloom: 0.52, bloomThreshold: 0.88, bloomKnee: 0.58, nightBloom: 0.66, nightThreshold: 0.16,
+    vignette: 0.20, grain: 0.007, chroma: 0.0007,
+    dof: 1.0, focusRange: 12.0, ssr: 0.58
   }
 };
 
@@ -367,7 +398,7 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
   });
   const compositeMat = new THREE.ShaderMaterial({
     ...baseMatOpts, vertexShader: VERT, fragmentShader: COMPOSITE_FRAG,
-    defines: { TAPS: isMobile ? 8 : 16, SSR_STEPS: isMobile ? 0 : 12, BLOOM_LEVELS: bloomMipCount },
+    defines: { TAPS: isMobile ? 6 : 12, SSR_STEPS: isMobile ? 0 : 12, BLOOM_LEVELS: bloomMipCount },
     uniforms: {
       tScene: { value: null }, tDepth: { value: null },
       tBloom0: { value: null }, tBloom1: { value: null }, tBloom2: { value: null }, tBloom3: { value: null },
@@ -393,6 +424,10 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
       uHighlightTint: { value: new THREE.Vector3(0.03, 0.016, -0.01) }
     }
   });
+  const fxaaMat = new THREE.ShaderMaterial({
+    ...baseMatOpts, vertexShader: VERT, fragmentShader: FXAA_FRAG,
+    uniforms: { tDiffuse: { value: null }, uTexel: { value: new THREE.Vector2(1, 1) } }
+  });
 
   const sceneRT = new THREE.WebGLRenderTarget(1, 1, {
     type: colorType, format: THREE.RGBAFormat, depthBuffer: true,
@@ -405,6 +440,13 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
   depthTex.minFilter = THREE.NearestFilter;
   depthTex.magFilter = THREE.NearestFilter;
   sceneRT.depthTexture = depthTex;
+  // Final graded LDR frame: FXAA reads this so edges of geometry, foliage & specular highlights stay smooth.
+  const ldrRT = new THREE.WebGLRenderTarget(1, 1, {
+    type: THREE.UnsignedByteType, format: THREE.RGBAFormat, depthBuffer: false,
+    minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+    stencilBuffer: false, samples: 0, generateMipmaps: false
+  });
+  ldrRT.texture.colorSpace = THREE.NoColorSpace;
 
   const bloomOpts = {
     type: colorType, format: THREE.RGBAFormat, depthBuffer: false,
@@ -456,6 +498,8 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     pixelW = Math.max(2, Math.floor(w * dpr));
     pixelH = Math.max(2, Math.floor(h * dpr));
     sceneRT.setSize(pixelW, pixelH);
+    ldrRT.setSize(pixelW, pixelH);
+    fxaaMat.uniforms.uTexel.value.set(1 / pixelW, 1 / pixelH);
     for (let i = 0; i < bloomMips.length; i++) {
       const m = bloomMips[i];
       const div = 2 << i;
@@ -546,7 +590,10 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     if (state.focus !== undefined) u.uFocus.value = state.focus;
     u.uSpeedBlur.value = state.speed01 !== undefined ? state.speed01 * state.speed01 : 0;
     u.uTime.value = state.time || 0;
-    drawQuad(compositeMat, null);
+    // 4) composite into an LDR target, then 5) FXAA to the screen
+    drawQuad(compositeMat, ldrRT);
+    fxaaMat.uniforms.tDiffuse.value = ldrRT.texture;
+    drawQuad(fxaaMat, null);
   }
 
   function setEnabled(v) {
@@ -567,8 +614,8 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     uniforms: compositeMat.uniforms,
     targets: { sceneRT, bloomMips },
     dispose() {
-      sceneRT.dispose(); bloomMips.forEach(m => { m.a.dispose(); m.b.dispose(); }); depthTex.dispose();
-      quadGeo.dispose(); brightMat.dispose(); blurMat.dispose(); compositeMat.dispose();
+      sceneRT.dispose(); ldrRT.dispose(); bloomMips.forEach(m => { m.a.dispose(); m.b.dispose(); }); depthTex.dispose();
+      quadGeo.dispose(); brightMat.dispose(); blurMat.dispose(); compositeMat.dispose(); fxaaMat.dispose();
     }
   };
 }
