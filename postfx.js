@@ -250,7 +250,7 @@ void main(){
   float aspect=uResolution.x/uResolution.y;
   float r2=dot(centered,centered);
   // lens chromatic aberration, strongest toward the corners and opening up with speed
-  vec2 caOff=centered*r2*(uChroma+uSpeedBlur*0.0065);
+  vec2 caOff=centered*r2*(uChroma+uSpeedBlur*0.0125);
   vec3 sharp=sampleSceneCA(uv,caOff);
 
   // ---- subtle far-field lens feathering: only the extreme horizon softens, the city & hills stay crisp ----
@@ -285,19 +285,31 @@ void main(){
   }
 #endif
 
-  // ---- radial speed blur toward frame edges while driving fast ----
+  // ---- radial speed blur + anime-style speed lines toward the frame edges while driving fast ----
   if(uSpeedBlur>0.002){
-    float edge=smoothstep(0.14,0.80,length(centered*vec2(aspect,1.0))*1.32);
+    float edge=smoothstep(0.08,0.70,length(centered*vec2(aspect,1.0))*1.32);
     vec2 dir=centered/vec2(uResolution.x/uResolution.y,1.0);
-    vec2 streak=vec2(dir.x,dir.y)*edge*uSpeedBlur*17.0/uResolution.y;
+    vec2 streak=vec2(dir.x,dir.y)*edge*uSpeedBlur*27.0/uResolution.y;
     vec3 acc=col;float ws=1.0;
     for(int i=1;i<=SPEED_TAPS;i++){
       float t=float(i)/float(SPEED_TAPS);
-      float w=1.0-0.45*t;
+      float w=1.0-0.42*t;
       acc+=texture2D(tScene,uv+streak*t).rgb*w;ws+=w;
-      acc+=texture2D(tScene,uv-streak*t*0.78).rgb*w;ws+=w;
+      acc+=texture2D(tScene,uv-streak*t*0.82).rgb*w;ws+=w;
     }
-    col=mix(col,acc/ws,clamp(edge*uSpeedBlur*1.05,0.0,1.0));
+    col=mix(col,acc/ws,clamp(edge*uSpeedBlur*1.18,0.0,0.92));
+    // thin radial speed-lines shooting past the camera near the edges of the frame
+    float rEdge=length(centered*vec2(aspect,1.0));
+    if(uSpeedBlur>0.05){
+      float th=atan(centered.y*aspect,centered.x);
+      float lanes=56.0;
+      float lane=floor((th+3.14159265)/6.2831853*lanes);
+      float lf=abs(fract((th+3.14159265)/6.2831853*lanes)-0.5);
+      float seed=hash21(vec2(lane,floor(uTime*24.0)+lane*0.173));
+      float dash=0.55+0.45*sin(rEdge*46.0-uTime*34.0+seed*19.0);
+      float line=step(0.80,seed)*smoothstep(0.11,0.0,lf)*smoothstep(0.20,0.72,rEdge)*dash;
+      col+=vec3(1.0,0.97,0.92)*line*uSpeedBlur*0.16;
+    }
   }
 
   // ---- bloom / halation: tight emissive core + medium glow + wide cinematic atmosphere ----
@@ -338,7 +350,7 @@ void main(){
   vec2 vuv=centered;vuv.x*=mix(aspect,1.0,0.25);
   float vr=smoothstep(0.34,0.86,length(vuv));
   c*=1.0-uVignette*vr*vr;
-  c*=1.0-uSpeedBlur*vr*0.34;
+  c*=1.0-uSpeedBlur*vr*0.42;
   // fine animated film grain, mostly in shadows/mids
   float gr=hash21(uv*uResolution+fract(uTime)*vec2(37.7,19.3))-0.5;
   c+=gr*uGrain*(1.0-0.55*l2);
@@ -348,26 +360,26 @@ void main(){
 // Per-map grading presets. Exposure multiplies the atmosphere exposure.
 const GRADES = {
   island: {
-    exposure: 1.02, temp: 0.030, tint: -0.004,
-    contrast: 1.075, saturation: 1.085, vibrance: 0.22,
+    exposure: 1.04, temp: 0.032, tint: -0.004,
+    contrast: 1.115, saturation: 1.14, vibrance: 0.30,
     lift: 0.022, fade: 0.012,
-    shadowTint: [-0.014, 0.008, 0.030], highlightTint: [0.032, 0.016, -0.010],
+    shadowTint: [-0.016, 0.008, 0.034], highlightTint: [0.036, 0.018, -0.012],
     highlightDesat: 0.08,
-    bloom: 0.52, bloomThreshold: 0.90, bloomKnee: 0.58, nightBloom: 0.85, nightThreshold: 0.20,
-    vignette: 0.25, grain: 0.009, chroma: 0.0008,
-    dof: 1.0, focusRange: 11.0, ssr: 0.52
+    bloom: 0.60, bloomThreshold: 0.88, bloomKnee: 0.58, nightBloom: 0.90, nightThreshold: 0.20,
+    vignette: 0.28, grain: 0.009, chroma: 0.0010,
+    dof: 1.0, focusRange: 11.0, ssr: 0.58
   },
   la: {
     // sun-drenched, photoreal LA look: cleaner daylight balance, lifted cool shadows, richer
     // controlled colour and wide sun / neon halation without clipping bright facades & signs
-    exposure: 1.03, temp: 0.034, tint: -0.002,
-    contrast: 1.08, saturation: 1.06, vibrance: 0.26,
+    exposure: 1.05, temp: 0.036, tint: -0.002,
+    contrast: 1.12, saturation: 1.11, vibrance: 0.34,
     lift: 0.018, fade: 0.006,
-    shadowTint: [-0.020, 0.006, 0.042], highlightTint: [0.026, 0.014, -0.007],
-    highlightDesat: 0.22,
-    bloom: 0.52, bloomThreshold: 0.88, bloomKnee: 0.58, nightBloom: 0.66, nightThreshold: 0.16,
-    vignette: 0.20, grain: 0.007, chroma: 0.0007,
-    dof: 1.0, focusRange: 12.0, ssr: 0.58
+    shadowTint: [-0.022, 0.006, 0.046], highlightTint: [0.030, 0.016, -0.008],
+    highlightDesat: 0.20,
+    bloom: 0.60, bloomThreshold: 0.86, bloomKnee: 0.58, nightBloom: 0.72, nightThreshold: 0.16,
+    vignette: 0.24, grain: 0.007, chroma: 0.0009,
+    dof: 1.0, focusRange: 12.0, ssr: 0.64
   }
 };
 
@@ -400,7 +412,7 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
   });
   const compositeMat = new THREE.ShaderMaterial({
     ...baseMatOpts, vertexShader: VERT, fragmentShader: COMPOSITE_FRAG,
-    defines: { TAPS: isMobile ? 6 : 12, SSR_STEPS: isMobile ? 0 : 12, BLOOM_LEVELS: bloomMipCount, SPEED_TAPS: isMobile ? 3 : 5 },
+    defines: { TAPS: isMobile ? 6 : 12, SSR_STEPS: isMobile ? 0 : 12, BLOOM_LEVELS: bloomMipCount, SPEED_TAPS: isMobile ? 5 : 8 },
     uniforms: {
       tScene: { value: null }, tDepth: { value: null },
       tBloom0: { value: null }, tBloom1: { value: null }, tBloom2: { value: null }, tBloom3: { value: null },

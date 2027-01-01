@@ -1918,7 +1918,7 @@ export function buildLosAngelesWorld(ctx){
   const list=gradeGrid.get((cx+64)*512+(cz+64));
   if(!list)return b;
    const reachPad=LA_GRADE_CORE_PAD+LA_GRADE_FEATHER;
-  let bestEdge=Infinity,bestY=0,bestW=0;
+  let bestDist=Infinity,bestY=0,bestW=0;
   for(let k=0;k<list.length;k++){
    const e=list[k],road=ROADS[e>>16],i=e&65535;
    const S=road.S,A=S[i],B=S[i+1];
@@ -1928,14 +1928,15 @@ export function buildLosAngelesWorld(ctx){
    const bw=A.bridgeW+(B.bridgeW-A.bridgeW)*t;
    const bf=1-smoothstep(.55,.95,bw);
    if(bf<=0)continue;
-   // Distance to the asphalt edge: picks the road that actually owns this point instead of a wider road's shoulder.
+   // Own the point from the nearest centreline, matching roadQuery's pick, so an adjacent wider road's
+   // shoulder never benches this road's carriageway under a different height.
    const d=Math.sqrt(d2),edge=d-road.hw;
    if(edge>=reachPad)continue;
    const y=A.y+(B.y-A.y)*t;
    const w=(1-smoothstep(LA_GRADE_CORE_PAD,reachPad,Math.max(0,edge)))*bf;
-   if(edge<bestEdge){bestEdge=edge;bestY=y;bestW=w;}
+   if(d<bestDist){bestDist=d;bestY=y;bestW=w;}
   }
-  if(bestEdge===Infinity)return b;
+  if(bestDist===Infinity)return b;
   const target=bestY-LA_ROAD_SINK;
   return b+(target-b)*clamp(bestW,0,1);
  }
@@ -1976,8 +1977,11 @@ export function buildLosAngelesWorld(ctx){
    let score=d2;
    if(refY!==undefined){
     const ym=A.y+(B.y-A.y)*t,dy=Math.abs(ym-refY);
-    if(dy>2.6)score+=(dy-2.6)*(dy-2.6)*1.8;
     if(d2>maxD*maxD)continue;
+    // Vertical layer first, then horizontal closeness inside that layer. Grouping in 1 m bands keeps
+    // multi-level interchanges consistent even at the outer edge of a wide bridge deck above another
+    // road, and avoids snapping a vehicle driving underneath up onto the overpass (or vice versa).
+    score=Math.floor(dy)*100000+d2;
    }else if(d2>maxD*maxD)continue;
    if(score<bestScore){
     bestScore=score;bestD=Math.sqrt(d2);
