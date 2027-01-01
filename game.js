@@ -5,7 +5,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { buildLosAngelesWorld } from './lamap.js';
 import { createPostFX } from './postfx.js';
 
-let activeMapId='island',LA=null;
+let activeMapId='island',LA=null,vehicleMode='car';
 const canvas=document.querySelector('#world');
 const coarsePointer=matchMedia('(pointer:coarse)').matches;
 const isMobile=innerWidth<=700||innerHeight<=540||(coarsePointer&&Math.min(innerWidth,innerHeight)<=700);
@@ -3878,6 +3878,255 @@ contactShadow.rotation.x=-Math.PI/2;contactShadow.position.y=.045;contactShadow.
 // tilt group lets the soft shadow lie flat on a hillside instead of clipping through the slope
 const contactShadowTilt=new THREE.Group();contactShadowTilt.add(contactShadow);carRoot.add(contactShadowTilt);
 
+// ===== Motorcycle: litre-class four-cylinder sport bike (sculpted fairing, alloy twin-spar frame, rider) =====
+// Built with the same one-mesh-per-material batching as the coupe so the whole bike stays a handful of draw calls.
+const bikeEngineMat=new THREE.MeshStandardMaterial({color:0x24282d,metalness:.84,roughness:.40,envMapIntensity:1.0});bikeEngineMat.name='bike-engine';
+const bikeFrameMat=new THREE.MeshStandardMaterial({color:0xa9b1ba,metalness:.92,roughness:.28,envMapIntensity:1.25});bikeFrameMat.name='bike-frame';
+const bikeCarbonMat=new THREE.MeshPhysicalMaterial({color:0x0d1014,metalness:.28,roughness:.24,clearcoat:.86,clearcoatRoughness:.12,envMapIntensity:1.15});bikeCarbonMat.name='bike-carbon';
+const bikeGoldMat=new THREE.MeshStandardMaterial({color:0xc89b3e,metalness:.93,roughness:.26,envMapIntensity:1.38});bikeGoldMat.name='bike-gold';
+const bikeTitaniumMat=new THREE.MeshStandardMaterial({color:0x8d9196,metalness:.95,roughness:.24,envMapIntensity:1.45});bikeTitaniumMat.name='bike-titanium';
+const bikeHeatMat=new THREE.MeshStandardMaterial({color:0x5c4a47,metalness:.86,roughness:.40,envMapIntensity:1.0});bikeHeatMat.name='bike-header';
+const bikeSeatMat=new THREE.MeshStandardMaterial({color:0x141619,normalMap:DETAIL_N.leather,normalScale:new THREE.Vector2(.42,.42),roughness:.72,metalness:.04,envMapIntensity:.48});bikeSeatMat.name='bike-seat';
+const bikeScreenMat=new THREE.MeshPhysicalMaterial({color:0x0c161d,metalness:0,roughness:.05,clearcoat:1,clearcoatRoughness:.02,transparent:true,opacity:.46,depthWrite:false,envMapIntensity:1.55,side:THREE.DoubleSide});bikeScreenMat.name='bike-screen';
+const bikeRiderMat=new THREE.MeshStandardMaterial({color:0x171b20,normalMap:DETAIL_N.leather,normalScale:new THREE.Vector2(.32,.32),roughness:.64,metalness:.06,envMapIntensity:.55});bikeRiderMat.name='bike-rider';
+const bikeHelmetMat=new THREE.MeshPhysicalMaterial({color:0xd9dde0,metalness:.22,roughness:.20,clearcoat:1,clearcoatRoughness:.04,envMapIntensity:1.2});bikeHelmetMat.name='bike-helmet';
+const bikeAccentMat=new THREE.MeshStandardMaterial({color:0xb52619,roughness:.46,metalness:.18,envMapIntensity:.7});bikeAccentMat.name='bike-accent';
+
+const BIKE_WHEEL_R=.32,BIKE_FRONT_Z=.73,BIKE_REAR_Z=-.72;
+const bikeRoot=new THREE.Group();bikeRoot.name='sportbike';bikeRoot.visible=false;carRoot.add(bikeRoot);
+const bikeLean=new THREE.Group();bikeLean.name='bike-lean';bikeRoot.add(bikeLean);
+const bikeWheels=[];
+const bikePaintMeshes=[];
+{
+ const parts=new Map();
+ const put=(g,m)=>{if(!parts.has(m))parts.set(m,[]);parts.get(m).push(g);return g;};
+ const bx=(w,h,d,m,x,y,z,rx=0,ry=0,rz=0)=>{
+  const g=new THREE.BoxGeometry(w,h,d);if(rz)g.rotateZ(rz);if(rx)g.rotateX(rx);if(ry)g.rotateY(ry);g.translate(x,y,z);put(g,m);return g;
+ };
+ const cl=(rt,rb,h,seg,m,x,y,z,rx=0,ry=0,rz=0,open=false)=>{
+  const g=new THREE.CylinderGeometry(rt,rb,h,seg,1,open);if(rz)g.rotateZ(rz);if(rx)g.rotateX(rx);if(ry)g.rotateY(ry);g.translate(x,y,z);put(g,m);return g;
+ };
+ const el=(sx,sy,sz,m,x,y,z,rx=0,ry=0,rz=0)=>{
+  const g=new THREE.SphereGeometry(1,Math.max(10,Math.round(22*CAR_HQ)),Math.max(8,Math.round(16*CAR_HQ)));
+  g.scale(sx,sy,sz);if(rz)g.rotateZ(rz);if(rx)g.rotateX(rx);if(ry)g.rotateY(ry);g.translate(x,y,z);put(g,m);return g;
+ };
+ const _bv1=new THREE.Vector3(),_bv2=new THREE.Vector3(),_bd=new THREE.Vector3(),_bq=new THREE.Quaternion(),_bm=new THREE.Matrix4(),_bmz=new THREE.Vector3(0,0,1),_bmy=new THREE.Vector3(0,1,0);
+ const beam=(a,b,w,t,m)=>{
+  _bv1.set(a[0],a[1],a[2]);_bv2.set(b[0],b[1],b[2]);_bd.subVectors(_bv2,_bv1);const len=_bd.length();
+  const g=new THREE.BoxGeometry(w,t,len);_bq.setFromUnitVectors(_bmz,_bd.clone().normalize());
+  _bm.compose(_bv1.clone().add(_bv2).multiplyScalar(.5),_bq,new THREE.Vector3(1,1,1));g.applyMatrix4(_bm);put(g,m);return g;
+ };
+ const pipe=(a,b,r,m,seg=isMobile?8:12)=>{
+  _bv1.set(a[0],a[1],a[2]);_bv2.set(b[0],b[1],b[2]);_bd.subVectors(_bv2,_bv1);const len=_bd.length();
+  const g=new THREE.CylinderGeometry(r*.94,r,len,seg,1,false);_bq.setFromUnitVectors(_bmy,_bd.clone().normalize());
+  _bm.compose(_bv1.clone().add(_bv2).multiplyScalar(.5),_bq,new THREE.Vector3(1,1,1));g.applyMatrix4(_bm);put(g,m);return g;
+ };
+ // ---- engine, gearbox & frame ----
+ bx(.33,.27,.44,bikeEngineMat,0,.40,.03);
+ el(.18,.16,.20,bikeEngineMat,0,.38,.00);
+ cl(.115,.115,.055,isMobile?16:24,bikeEngineMat,.17,.38,-.08,0,0,Math.PI/2);
+ cl(.095,.095,.05,isMobile?16:24,bikeEngineMat,-.17,.38,-.05,0,0,Math.PI/2);
+ // forward-canted cylinder block with cooling fins
+ bx(.39,.21,.30,bikeEngineMat,0,.57,.13,-.28,0,0);
+ for(let i=0;i<4;i++){
+  const fy=.49+i*.048,fz=.06+i*.016;
+  bx(.43,.014,.26,bikeFrameMat,0,fy,fz,-.28,0,0);
+ }
+ bx(.30,.10,.16,bikeCarbonMat,0,.70,.06,-.28,0,0);
+ // twin-spar alloy frame & subframe
+ for(const sx of [-1,1]){
+  beam([sx*.11,.83,.50],[sx*.135,.49,.05],.042,.075,bikeFrameMat);
+  beam([sx*.135,.49,.05],[sx*.125,.42,-.14],.038,.06,bikeFrameMat);
+  beam([sx*.125,.45,-.10],[sx*.10,.80,-.58],.028,.042,bikeFrameMat);
+  beam([sx*.10,.80,-.58],[sx*.075,.91,-.86],.026,.035,bikeFrameMat);
+ }
+ beam([0,.85,.50],[-.11,.85,.50],.038,.05,bikeFrameMat);
+ beam([0,.85,.50],[.11,.85,.50],.038,.05,bikeFrameMat);
+ // swingarm, chain & rear hugger
+ for(const sx of [-1,1]){
+  beam([sx*.135,.44,-.04],[sx*.135,.32,-.72],.046,.085,bikeFrameMat);
+ }
+ beam([0,.36,-.38],[-.135,.36,-.38],.035,.06,bikeFrameMat);
+ beam([0,.36,-.38],[.135,.36,-.38],.035,.06,bikeFrameMat);
+ beam([-.12,.46,-.08],[-.115,.37,-.72],.018,.024,bikeCarbonMat);
+ beam([-.12,.40,-.08],[-.115,.30,-.72],.018,.024,bikeCarbonMat);
+ el(.14,.10,.22,bikeCarbonMat,0,.50,-.58,-.16,0,0);
+ bx(.20,.02,.38,bikeCarbonMat,0,.46,-.63,-.20,0,0);
+ // compact lithium battery / ECU box under seat
+ bx(.22,.13,.16,bikeCarbonMat,0,.66,-.22);
+ // ---- suspension: upside-down forks, triple clamps, clip-ons ----
+ for(const sx of [-1,1]){
+  pipe([sx*.105,.90,.46],[sx*.105,.55,.64],.027,bikeGoldMat,isMobile?10:14);
+  pipe([sx*.105,.55,.64],[sx*.105,.32,.73],.024,bikeCarbonMat,isMobile?10:14);
+  cl(.036,.036,.035,10,bikeCarbonMat,sx*.105,.90,.46,Math.PI/2-.42,0,0);
+  // bar-end clip-on and rubber grip
+  beam([sx*.095,.875,.455],[sx*.285,.845,.385],.026,.028,bikeCarbonMat);
+  pipe([sx*.255,.850,.40],[sx*.295,.842,.385],.021,bikeSeatMat,10);
+  cl(.024,.024,.012,10,bikeGoldMat,sx*.30,.842,.382,0,0,Math.PI/2);
+ }
+ bx(.28,.038,.075,bikeFrameMat,0,.885,.47,-.30,0,0);
+ bx(.25,.032,.065,bikeFrameMat,0,.755,.545,-.30,0,0);
+ // steering damper
+ pipe([-.08,.895,.45],[.08,.895,.45],.018,bikeGoldMat,8);
+ // ---- wheels: cast alloy rims, twin front discs, rear sprocket ----
+ const buildBikeWheel=(front)=>{
+  const spin=new THREE.Group();
+  const tubeR=front?.060:.070,ringR=BIKE_WHEEL_R-tubeR,width=front?.125:.185;
+  const wb=new Map();
+  const wp=(g,m)=>{if(!wb.has(m))wb.set(m,[]);wb.get(m).push(g);return g;};
+  const tire=new THREE.TorusGeometry(ringR,tubeR,isMobile?8:12,isMobile?32:56);
+  tire.rotateY(Math.PI/2);tire.scale(width> .15?1.16:1,1,1);
+  wp(tire,tireMat);
+  // circumferential tread grooves cut with dark strips riding the crown
+  for(const gx of [-width*.26,width*.26]){
+   const groove=new THREE.TorusGeometry(BIKE_WHEEL_R-.004,.009,4,isMobile?26:44);
+   groove.rotateY(Math.PI/2);groove.translate(gx,0,0);wp(groove,bikeCarbonMat);
+  }
+  // rim barrel, inner lip & hub
+  {const g=new THREE.CylinderGeometry(.205,.205,width*.66,isMobile?24:40,1,true);g.rotateZ(Math.PI/2);wp(g,rimDarkMat);}
+  for(const sx of [-1,1]){
+   const lip=new THREE.TorusGeometry(.203,.012,6,isMobile?28:48);lip.rotateY(Math.PI/2);lip.translate(sx*width*.31,0,0);wp(lip,rimMat);
+  }
+  const sw=.24;
+  {const g=new THREE.CylinderGeometry(.042,.046,sw,isMobile?14:22);g.rotateZ(Math.PI/2);wp(g,rimMat);}
+  for(const sx of [-1,1]){
+   const cap=new THREE.CylinderGeometry(.023,.023,.012,isMobile?12:18);cap.rotateZ(Math.PI/2);cap.translate(sx*(sw/2+.004),0,0);wp(cap,bikeGoldMat);
+  }
+  // forged split spokes
+  const spokeN=front?6:7;
+  for(let i=0;i<spokeN;i++){
+   const a=i/spokeN*Math.PI*2+Math.PI/2;
+   for(const off of [-.012,.012]){
+    const g=new THREE.BoxGeometry(.016,.158,.014);
+    g.translate(0,.115,off);g.rotateX(a);g.translate(0,0,0);wp(g,rimMat);
+   }
+  }
+  // brake discs (twin floating front, single rear) & rear sprocket
+  const discR=front?.138:.118;
+  const discXs=front?[-width*.38,width*.38]:[width*.40];
+  for(const dx of discXs){
+   const g=new THREE.CylinderGeometry(discR,discR,.010,isMobile?28:46);g.rotateZ(Math.PI/2);g.translate(dx,0,0);wp(g,brakeMat);
+   const carrier=new THREE.TorusGeometry(discR*.62,.009,5,isMobile?22:36);carrier.rotateY(Math.PI/2);carrier.translate(dx,0,0);wp(carrier,rimDarkMat);
+  }
+  if(!front){
+   const sp=new THREE.CylinderGeometry(.112,.112,.008,isMobile?28:44);sp.rotateZ(Math.PI/2);sp.translate(-width*.42,0,0);wp(sp,rimDarkMat);
+   const spc=new THREE.TorusGeometry(.112,.008,5,isMobile?24:40);spc.rotateY(Math.PI/2);spc.translate(-width*.42,0,0);wp(spc,rimMat);
+  }
+  for(const [mat,geos] of wb){
+   const merged=geos.length===1?geos[0]:mergeGeometries(geos,false);
+   const mesh=new THREE.Mesh(merged,mat);mesh.castShadow=mat!==brakeMat;mesh.receiveShadow=true;spin.add(mesh);
+  }
+  return spin;
+ };
+ const frontWheel=buildBikeWheel(true);
+ const frontSteer=new THREE.Group();frontSteer.position.set(0,BIKE_WHEEL_R,BIKE_FRONT_Z);frontSteer.add(frontWheel);bikeLean.add(frontSteer);
+ const rearWheel=buildBikeWheel(false);rearWheel.position.set(0,BIKE_WHEEL_R,BIKE_REAR_Z);bikeLean.add(rearWheel);
+ bikeWheels.push({spin:frontWheel,front:true,steer:frontSteer},{spin:rearWheel,front:false});
+ // front & rear brake calipers mounted inboard on the fork/swingarm
+ for(const sx of [-1,1])bx(.045,.095,.075,bikeGoldMat,sx*.095,.43,.605,.52,0,0);
+ bx(.05,.085,.07,bikeGoldMat,.10,.38,-.625,.45,0,0);
+ // ---- front fender, nose fairing, ram-air duct, twin LED headlights & winglets ----
+ el(.125,.035,.30,carPaint,0,.685,.73,-.10,0,0);
+ el(.145,.022,.24,bikeCarbonMat,0,.655,.72,-.08,0,0);
+ el(.205,.205,.30,carPaint,0,.755,.61,-.08,0,0);
+ el(.165,.155,.20,bikeCarbonMat,0,.665,.73,-.12,0,0);
+ bx(.28,.105,.06,grilleMat,0,.692,.875);
+ bx(.13,.035,.03,bikeCarbonMat,0,.752,.893);
+ for(const sx of [-1,1]){
+  // angular LED headlights set into the nose
+  bx(.115,.062,.045,carTrimMat,sx*.078,.785,.865,0,sx*.16,.08);
+  bx(.088,.036,.028,headMat,sx*.080,.788,.888,0,sx*.16,.08);
+  bx(.10,.012,.023,drlMat,sx*.086,.754,.884,0,sx*.16,.04);
+  bx(.035,.022,.095,amberMat,sx*.196,.760,.67,0,sx*.35,0);
+  // aerodynamic winglets
+  bx(.15,.014,.12,carPaint,sx*.205,.665,.675,0,sx*.28,sx*.10);
+  bx(.11,.012,.09,bikeCarbonMat,sx*.235,.635,.685,0,sx*.28,sx*.14);
+  // mirrors: carbon stalk, painted cap & mirror glass
+  beam([sx*.16,.855,.52],[sx*.29,.925,.50],.022,.024,bikeCarbonMat);
+  el(.075,.040,.030,carPaint,sx*.305,.940,.495,0,sx*.10,0);
+  bx(.105,.050,.010,mirrorMat,sx*.306,.944,.468,0,sx*.10,0);
+ }
+ // smoked windscreen over the nose
+ bx(.285,.205,.014,bikeScreenMat,0,.935,.545,-.66,0,0);
+ bx(.245,.095,.012,bikeScreenMat,0,1.015,.468,-.96,0,0);
+ // ---- fuel tank, airbox cover, seat & tail ----
+ el(.205,.150,.36,carPaint,0,.805,.215,-.05,0,0);
+ el(.170,.075,.23,carPaint,0,.905,.19,-.02,0,0);
+ el(.145,.095,.22,bikeCarbonMat,0,.785,.40,-.15,0,0);
+ for(const sx of [-1,1]){
+  el(.095,.045,.23,carPaint,sx*.155,.805,.17,0,0,sx*.10);
+  el(.065,.070,.18,bikeCarbonMat,sx*.198,.705,.20,.05,0,sx*.10);
+ }
+ cl(.038,.044,.022,isMobile?16:24,carChromeMat,0,.958,.24);
+ bx(.18,.03,.10,bikeCarbonMat,0,.94,.06);
+ // rider seat & raised pillion cowl
+ el(.155,.047,.25,bikeSeatMat,0,.808,-.34,-.05,0,0);
+ el(.135,.070,.22,carPaint,0,.858,-.65,-.12,0,0);
+ el(.10,.036,.16,bikeSeatMat,0,.840,-.63,-.10,0,0);
+ el(.085,.075,.16,carPaint,0,.925,-.81,-.18,0,0);
+ bx(.14,.022,.03,tailMat,0,.905,-.945,.0,0,0);
+ bx(.085,.030,.018,bikeCarbonMat,0,.855,-.955);
+ bx(.05,.010,.045,amberMat,-.10,.865,-.90,0,-.25,0);
+ bx(.05,.010,.045,amberMat,.10,.865,-.90,0,.25,0);
+ // rear hugger & plate bracket
+ el(.11,.028,.17,bikeCarbonMat,0,.575,-.76,-.22,0,0);
+ beam([0,.78,-.91],[0,.56,-1.01],.035,.05,bikeCarbonMat);
+ bx(.19,.13,.012,plateMat,0,.525,-1.015,0,Math.PI,0);
+ bx(.20,.035,.025,tailMat,0,.65,-1.005);
+ // ---- four-into-one titanium exhaust: headers, collector canister & upswept muffler ----
+ for(const [hx,hz] of [[-.12,.26],[-.055,.29],[.055,.29],[.12,.26]]){
+  pipe([hx,.47,hz],[hx*.72,.32,.24],.021,bikeHeatMat,8);
+  pipe([hx*.72,.32,.24],[hx*.34,.235,.05],.022,bikeHeatMat,8);
+ }
+ pipe([-.08,.24,.06],[.06,.24,.06],.040,bikeHeatMat,10);
+ pipe([.06,.24,.06],[.17,.33,-.22],.036,bikeTitaniumMat,10);
+ pipe([.17,.33,-.22],[.235,.53,-.58],.036,bikeTitaniumMat,10);
+ // muffler can with carbon end cap & heat shield
+ pipe([.235,.53,-.58],[.285,.67,-.91],.062,bikeTitaniumMat,isMobile?12:16);
+ pipe([.285,.67,-.91],[.292,.688,-.957],.064,bikeCarbonMat,isMobile?12:16);
+ pipe([.255,.575,-.64],[.275,.635,-.79],.048,bikeCarbonMat,isMobile?10:14);
+ // ---- rider: leather-clad sport rider in a tucked crouch ----
+ // hips, torso and back hump leaning over the tank
+ el(.19,.13,.16,bikeRiderMat,0,.865,-.27,-.10,0,0);
+ beam([0,.89,-.22],[0,1.15,.06],.30,.19,bikeRiderMat);
+ el(.20,.14,.15,bikeRiderMat,0,1.08,-.055,.42,0,0);
+ el(.12,.075,.14,bikeRiderMat,0,1.20,-.025,.35,0,0);
+ bx(.09,.036,.20,bikeAccentMat,0,1.13,-.10,.28,0,0);
+ // helmet & dark visor
+ el(.135,.145,.158,bikeHelmetMat,0,1.335,.135,.10,0,0);
+ bx(.205,.085,.085,bikeCarbonMat,0,1.325,.245,.08,0,0);
+ bx(.12,.026,.02,bikeAccentMat,0,1.405,.21,.35,0,0);
+ el(.055,.060,.095,bikeCarbonMat,0,1.26,.09,.35,0,0);
+ // arms reaching the clip-ons
+ for(const sx of [-1,1]){
+  beam([sx*.205,1.185,.015],[sx*.285,1.075,.235],.085,.085,bikeRiderMat);
+  beam([sx*.285,1.075,.235],[sx*.268,.865,.405],.068,.068,bikeRiderMat);
+  el(.050,.045,.065,bikeCarbonMat,sx*.268,.86,.415,0,0,0);
+ }
+ // knees gripping the tank, boots on the pegs
+ for(const sx of [-1,1]){
+  beam([sx*.125,.855,-.27],[sx*.205,.655,.015],.11,.115,bikeRiderMat);
+  beam([sx*.205,.655,.015],[sx*.195,.405,-.11],.085,.090,bikeRiderMat);
+  bx(.095,.085,.22,bikeCarbonMat,sx*.195,.365,-.135,.06,0,0);
+  bx(.07,.035,.12,bikeSeatMat,sx*.225,.365,-.12);
+ }
+ // footpegs & heel guards
+ for(const sx of [-1,1]){
+  beam([sx*.13,.37,-.08],[sx*.27,.365,-.12],.024,.022,bikeFrameMat);
+  bx(.014,.075,.13,bikeFrameMat,sx*.265,.39,-.12);
+ }
+ // merge one mesh per material
+ for(const [mat,geos] of parts){
+  const merged=geos.length===1?geos[0]:mergeGeometries(geos,false);
+  const mesh=new THREE.Mesh(merged,mat);
+  mesh.castShadow=mat!==bikeScreenMat&&mat!==headMat&&mat!==drlMat&&mat!==tailMat&&mat!==plateMat&&mat!==amberMat&&mat!==mirrorMat;
+  mesh.receiveShadow=mat!==bikeScreenMat;
+  if(mat===bikeScreenMat)mesh.renderOrder=4;
+  bikeLean.add(mesh);
+  if(carPaintMats.includes(mat))bikePaintMeshes.push(mesh);
+ }
+}
+
 
 // ===== Local reflection probe: real-time city & sky reflections on the car paint, glass and chrome =====
 // A tiny 6-face cube camera re-captures the street around the car every few tenths of a second (cheaper on phones).
@@ -3894,7 +4143,9 @@ const carReflection=(()=>{
  scene.add(cubeCam);
  const mats=[
   ...carPaintMats.map(m=>[m,.86]),[carGlassMat,.88],[pillarMat,1.0],[carChromeMat,1.12],[rimMat,1.08],
-  [rimDarkMat,.92],[brakeMat,.85],[carTrimMat,.82],[grilleMat,.8],[mirrorMat,1.05]
+  [rimDarkMat,.92],[brakeMat,.85],[carTrimMat,.82],[grilleMat,.8],[mirrorMat,1.05],
+  [bikeEngineMat,.94],[bikeFrameMat,1.16],[bikeCarbonMat,1.08],[bikeGoldMat,1.28],[bikeTitaniumMat,1.26],
+  [bikeHeatMat,.94],[bikeSeatMat,.68],[bikeScreenMat,1.25],[bikeRiderMat,.62],[bikeHelmetMat,1.16],[bikeAccentMat,.8]
  ];
  for(const [m,k] of mats){m.userData.envBase=m.envMapIntensity;m.envMap=cubeRT.texture;m.envMapIntensity=m.userData.envBase*k;m.needsUpdate=true;}
  const interval=isMobile?.85:.26;
@@ -4113,11 +4364,15 @@ const car={
  tireTemp:.34,surfMu:1.07,surfaceTempGrip:1,brakeTemp:0,vibAmp:0,
  surfaceGrip:1,surfaceType:'asphalt',surfaceLabel:'أسفلت',surfaceTrack:0,surfaceDust:'',
  slopeF:0,slopeR:0,slopeGrip:1,revTimer:0,
- absActive:false,tcsActive:false,absPhase:0,sinkage:0,speedKmh:0
+ absActive:false,tcsActive:false,absPhase:0,sinkage:0,speedKmh:0,
+ // airborne / stunt physics, bike lean & wheelie state
+ airborne:false,airTime:0,airPitch:0,airRoll:0,airPitchVel:0,airRollVel:0,airVy:0,airLaunchSpd:0,
+ jumpCooldown:0,rampVy:0,rawTerrainVyPrev:undefined,rampArmed:false,hitLaunch:false,
+ lean:0,leanVel:0,wheelie:0,wheelieVel:0,wheelieWobble:0,steerVisual:0,bikeSlide:0,landImpact:0
 };
 const input={gas:false,brake:false,left:false,right:false,drift:false};
 const keys=new Set();
-let paused=false,elapsed=0,stepImpact=0,pendingSpray=0,smokeAcc=0,dustAcc=0,skidDist=0,lastCrashToast=-99,lastDriftToast=-99;
+let paused=false,elapsed=0,stepImpact=0,pendingSpray=0,smokeAcc=0,dustAcc=0,skidDist=0,lastCrashToast=-99,lastDriftToast=-99,jumpQueued=false;
 const zone={dt:false,bridge:false,la:null};
 
 const speedEl=document.querySelector('#speed');
@@ -4130,6 +4385,9 @@ const pauseBtnEl=document.querySelector('#pauseBtn');
 const resumeBtnEl=document.querySelector('#resumeBtn');
 const soundBtnEl=document.querySelector('#soundBtn');
 const colorBtnEl=document.querySelector('#colorBtn');
+const vehBtnEl=document.querySelector('#vehBtn'),vehBtnLabelEl=document.querySelector('#vehBtnLabel');
+const vehicleNameEl=document.querySelector('#vehicleName'),vehicleSubEl=document.querySelector('#vehicleSub');
+const touchDriftLabelEl=document.querySelector('#touchDrift small');
 const swatchEl=document.querySelector('.vehicle-swatch');
 const fullBtnEl=document.querySelector('#fullBtn');
 const surfaceHudEl=document.querySelector('#surfaceHud');
@@ -4163,7 +4421,9 @@ function cycleCamera(){
 function updateCamera(dt){
  const cdt=clamp(dt,0,.05);
  const fx=Math.sin(car.yaw),fz=Math.cos(car.yaw);
- const cfg=CAM_MODES[cam.mode];
+ const baseCfg=CAM_MODES[cam.mode];
+ // the bike sits lower and closer; a slightly higher eye keeps the rider and road in frame
+ const cfg=vehicleMode==='bike'?{...baseCfg,dist:baseCfg.dist*.90,height:baseCfg.height*.90,look:baseCfg.look+.10,ahead:baseCfg.ahead*.97}:baseCfg;
  const spd=Math.hypot(car.vx,car.vz),sf=clamp(spd/55,0,1);
  // user camera controls: smooth zoom + orbit, easing back behind the car once you drive off
  cam.zoomCur+=(cam.zoom-cam.zoomCur)*(1-Math.exp(-cdt*11));
@@ -4190,7 +4450,7 @@ function updateCamera(dt){
   fovTarget=cfg.fov-(cam.zoomCur-1)*16+sf*cfg.fovSpeed+Math.pow(sf,3)*5.0+(car.throttle&&spd>10?1.6:0);
   if(!cam.init)camera.fov=cfg.fov;
   camera.fov+=(fovTarget-camera.fov)*(1-Math.exp(-cdt*4.6));
-  rollTarget=clamp(latG*.03+(car.roll||0)*.55+(car.rollDyn||0)*.55,-.075,.075);
+  rollTarget=clamp(latG*.03+(car.roll||0)*.55+(car.rollDyn||0)*.55-(vehicleMode==='bike'?(car.lean||0)*.028:0),-.095,.095);
   cam.roll+=(rollTarget-cam.roll)*(1-Math.exp(-cdt*6.2));
   cam.init=true;
  }else{
@@ -4208,8 +4468,10 @@ function updateCamera(dt){
   cam.lat+=(latTarget-cam.lat)*(1-Math.exp(-cdt*4.8));
   // weight transfer through the camera: fall back slightly under hard acceleration, ease in on the brakes
   cam.accel+=(clamp((car.aLong||0)*.02,-.16,.24)-cam.accel)*(1-Math.exp(-cdt*3.6));
+  // airborne pitch/roll is conveyed subtly through framing instead of spinning the camera itself
+  const airLift=car.airborne?clamp(car.y-Math.max(groundHeight(car.x,car.z),seaLevel),0,8):0;
   // spherical rig: presets keep their exact framing, orbit pitch raises/lowers the eye, zoom dollies in/out
-  const baseDist=cfg.dist+cam.accel,baseHeight=(cfg.height+sf*sf*.60)*(1+aspectBoost*.45);
+  const baseDist=cfg.dist+cam.accel,baseHeight=(cfg.height+sf*sf*.60)*(1+aspectBoost*.45)+airLift*.08;
   const baseElev=Math.atan2(baseHeight,Math.max(baseDist,1));
   const elev=clamp(baseElev+cam.orbitPitch,.06,1.22);
   const radius=Math.hypot(baseDist,baseHeight)*zoom*cam.zoomCur;
@@ -4236,7 +4498,7 @@ function updateCamera(dt){
   fovTarget=cfg.fov+sf*cfg.fovSpeed*(.36+.64*sf)+Math.pow(sf,3)*6.2+(car.throttle&&spd>10?1.6:0);
   if(!cam.init)camera.fov=cfg.fov;
   camera.fov+=(fovTarget-camera.fov)*(1-Math.exp(-cdt*3.8));
-  rollTarget=clamp((-latG*.036+(car.rollDyn||0)*.42+(car.slipAngle||0)*.045)*(cfg.roll/.075),-.085,.085);
+  rollTarget=clamp((-latG*.036+(car.rollDyn||0)*.42+(car.slipAngle||0)*.045-(vehicleMode==='bike'?(car.lean||0)*.018:0))*(cfg.roll/.075),-.105,.105);
   cam.roll+=(rollTarget-cam.roll)*(1-Math.exp(-cdt*5.4));
   if(cdt>0)cam.init=true;
  }
@@ -4433,6 +4695,64 @@ function buildAudio(ctx){
   const barkG=ctx.createGain();barkG.gain.setValueAtTime(.0001,t+.34);barkG.gain.exponentialRampToValueAtTime(.045,t+.47);barkG.gain.exponentialRampToValueAtTime(.0001,t+.92);
   barkSrc.connect(barkF);barkF.connect(barkG);barkG.connect(sfx);barkSrc.start(t+.34);barkSrc.stop(t+.96);
  }
+ // --- motorcycle: high-revving inline-four — urgent induction howl, brassy exhaust crackle & gear whine ---
+ // Separate synthesis chain from the V8 so switching vehicles swaps the whole engine character with no bleed.
+ {
+  const bShaper=ctx.createWaveShaper();
+  const bCurve=new Float32Array(1024);
+  for(let i=0;i<1024;i++){
+   const x=i/511.5-1;
+   bCurve[i]=Math.tanh(x*1.95+.26*x*x*x+.14*x*x);
+  }
+  bShaper.curve=bCurve;bShaper.oversample='4x';
+  const bOsc1=ctx.createOscillator();bOsc1.type='sawtooth';
+  const bOsc2=ctx.createOscillator();bOsc2.type='sawtooth';
+  const bOsc3=ctx.createOscillator();bOsc3.type='triangle';
+  const bOsc4=ctx.createOscillator();bOsc4.type='square';
+  const bG1=ctx.createGain();bG1.gain.value=.35;
+  const bG2=ctx.createGain();bG2.gain.value=.21;
+  const bG3=ctx.createGain();bG3.gain.value=.22;
+  const bG4=ctx.createGain();bG4.gain.value=.055;
+  bOsc1.connect(bG1);bOsc2.connect(bG2);bOsc3.connect(bG3);bOsc4.connect(bG4);
+  bG1.connect(bShaper);bG2.connect(bShaper);bG3.connect(bShaper);bG4.connect(bShaper);
+  // short cam-chain / crank snatch modulation gives the idle a lumpy, mechanical flutter
+  const bVib=ctx.createOscillator();bVib.type='sine';bVib.frequency.value=7.6;
+  const bVibAmt=ctx.createGain();bVibAmt.gain.value=2.0;
+  bVib.connect(bVibAmt);bVibAmt.connect(bOsc1.detune);bVibAmt.connect(bOsc2.detune);bVib.start();
+  // exhaust can resonance: chesty low-mid -> woody 1.6 kHz howl -> metallic upper scream -> rev-dependent LPF
+  const bBody=ctx.createBiquadFilter();bBody.type='peaking';bBody.frequency.value=110;bBody.Q.value=1.0;bBody.gain.value=5.5;
+  const bHowl=ctx.createBiquadFilter();bHowl.type='peaking';bHowl.frequency.value=1350;bHowl.Q.value=2.1;bHowl.gain.value=7.5;
+  const bScream=ctx.createBiquadFilter();bScream.type='peaking';bScream.frequency.value=3400;bScream.Q.value=1.5;bScream.gain.value=4.5;
+  const bLP=ctx.createBiquadFilter();bLP.type='lowpass';bLP.frequency.value=850;bLP.Q.value=1.35;
+  const bHP=ctx.createBiquadFilter();bHP.type='highpass';bHP.frequency.value=32;bHP.Q.value=.7;
+  const bGain=ctx.createGain();bGain.gain.value=0;
+  bShaper.connect(bBody);bBody.connect(bHowl);bHowl.connect(bScream);bScream.connect(bLP);bLP.connect(bHP);bHP.connect(bGain);bGain.connect(sfx);
+  // induction roar / airbox honk tracked to rpm and throttle
+  const bInSrc=ctx.createBufferSource();bInSrc.buffer=noiseBuf;bInSrc.loop=true;
+  const bInF=ctx.createBiquadFilter();bInF.type='bandpass';bInF.frequency.value=720;bInF.Q.value=1.25;
+  const bInG=ctx.createGain();bInG.gain.value=0;
+  bInSrc.connect(bInF);bInF.connect(bInG);bInG.connect(bGain);bInSrc.start(0,Math.random()*2.5);
+  // exhaust turbulence rasp shaped by firing order
+  const bExSrc=ctx.createBufferSource();bExSrc.buffer=noiseBuf;bExSrc.loop=true;
+  const bExF=ctx.createBiquadFilter();bExF.type='bandpass';bExF.frequency.value=220;bExF.Q.value=.75;
+  const bExAM=ctx.createGain();bExAM.gain.value=.42;
+  const bExOsc=ctx.createOscillator();bExOsc.type='sawtooth';bExOsc.frequency.value=90;
+  const bExDepth=ctx.createGain();bExDepth.gain.value=.35;
+  bExOsc.connect(bExDepth);bExDepth.connect(bExAM.gain);
+  const bExG=ctx.createGain();bExG.gain.value=0;
+  bExSrc.connect(bExF);bExF.connect(bExAM);bExAM.connect(bExG);bExG.connect(bGain);bExSrc.start(0,Math.random()*2.5);bExOsc.start();
+  // primary gear / cam drive whine
+  const bWhine=ctx.createOscillator();bWhine.type='triangle';bWhine.frequency.value=420;
+  const bWhineF=ctx.createBiquadFilter();bWhineF.type='bandpass';bWhineF.frequency.value=2400;bWhineF.Q.value=3.0;
+  const bWhineG=ctx.createGain();bWhineG.gain.value=0;
+  bWhine.connect(bWhineF);bWhineF.connect(bWhineG);bWhineG.connect(sfx);bWhine.start();
+  A.bike={osc1:bOsc1,osc2:bOsc2,osc3:bOsc3,osc4:bOsc4,g1:bG1,g2:bG2,g3:bG3,g4:bG4,
+   body:bBody,howl:bHowl,scream:bScream,lp:bLP,hp:bHP,gain:bGain,
+   inF:bInF,inG:bInG,exF:bExF,exG:bExG,exOsc:bExOsc,
+   whine:bWhine,whineF:bWhineF,whineG:bWhineG,vib:bVib,vibAmt:bVibAmt,
+   load:0,lastThr:0,nextPop:0,startAt:0};
+  bOsc1.start();bOsc2.start();bOsc3.start();bOsc4.start();
+ }
  // --- bird / gull bus with a light forest echo ---
  const birdBus=ctx.createGain();birdBus.gain.value=.55;
  const birdDelay=ctx.createDelay(.6);birdDelay.delayTime.value=.19;
@@ -4546,13 +4866,112 @@ function playSuspensionThump(strength=1,surface='asphalt'){
   src.connect(lp);lp.connect(g);g.connect(audio.sfx);src.start(t,Math.random()*2.5);src.stop(t+.16);
  }catch(e){}
 }
+function playBikePop(power=.4,rpm=9000){
+ if(!audioCtx||!audio||!soundOn||paused)return;
+ try{
+  const t=audioCtx.currentTime,p=clamp(power,.15,1.2),r=clamp((rpm||9000)/10000,.5,1.45);
+  const src=audioCtx.createBufferSource();src.buffer=audio.noiseBuf;src.loop=true;
+  const bp=audioCtx.createBiquadFilter();bp.type='bandpass';bp.frequency.value=(1100+Math.random()*900)*r;bp.Q.value=1.7;
+  const hp=audioCtx.createBiquadFilter();hp.type='highpass';hp.frequency.value=420;
+  const g=audioCtx.createGain();g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(.20*p,t+.004);g.gain.exponentialRampToValueAtTime(.0001,t+.065+Math.random()*.04);
+  src.connect(bp);bp.connect(hp);hp.connect(g);g.connect(audio.sfx);src.start(t,Math.random()*3);src.stop(t+.14);
+  const o=audioCtx.createOscillator();o.type='sawtooth';o.frequency.setValueAtTime(230*r,t);o.frequency.exponentialRampToValueAtTime(65,t+.06);
+  const og=audioCtx.createGain();og.gain.setValueAtTime(.0001,t);og.gain.exponentialRampToValueAtTime(.12*p,t+.004);og.gain.exponentialRampToValueAtTime(.0001,t+.085);
+  o.connect(og);og.connect(audio.sfx);o.start(t);o.stop(t+.1);
+ }catch(e){}
+}
+function playBikeShiftSound(up=true){
+ if(!audioCtx||!audio||!soundOn||paused)return;
+ try{
+  const t=audioCtx.currentTime;
+  // quick-shifter: brief ignition cut, sharp exhaust bark & light mechanical click
+  const src=audioCtx.createBufferSource();src.buffer=audio.noiseBuf;src.loop=true;
+  const bp=audioCtx.createBiquadFilter();bp.type='bandpass';bp.frequency.value=up?2600:1900;bp.Q.value=1.4;
+  const g=audioCtx.createGain();g.gain.setValueAtTime(.0001,t);g.gain.exponentialRampToValueAtTime(up?.16:.09,t+.005);g.gain.exponentialRampToValueAtTime(.0001,t+.075);
+  src.connect(bp);bp.connect(g);g.connect(audio.sfx);src.start(t,Math.random()*2);src.stop(t+.11);
+  const o=audioCtx.createOscillator();o.type='square';o.frequency.setValueAtTime(up?680:440,t);o.frequency.exponentialRampToValueAtTime(140,t+.045);
+  const og=audioCtx.createGain();og.gain.setValueAtTime(.0001,t);og.gain.exponentialRampToValueAtTime(.07,t+.004);og.gain.exponentialRampToValueAtTime(.0001,t+.06);
+  o.connect(og);og.connect(audio.sfx);o.start(t);o.stop(t+.08);
+ }catch(e){}
+}
+function playBikeStartFlare(){
+ if(!audioCtx||!audio||!soundOn||paused)return;
+ try{
+  const t=audioCtx.currentTime;
+  if(audio.bike)audio.bike.startAt=t;
+  // starter whirr then a crisp inline-four rev blip
+  const o=audioCtx.createOscillator(),og=audioCtx.createGain(),of=audioCtx.createBiquadFilter();
+  o.type='sawtooth';o.frequency.setValueAtTime(95,t);o.frequency.linearRampToValueAtTime(210,t+.16);o.frequency.linearRampToValueAtTime(120,t+.34);
+  of.type='bandpass';of.frequency.value=680;of.Q.value=1.5;
+  og.gain.setValueAtTime(.0001,t);og.gain.exponentialRampToValueAtTime(.055,t+.035);og.gain.exponentialRampToValueAtTime(.0001,t+.36);
+  o.connect(of);of.connect(og);og.connect(audio.sfx);o.start(t);o.stop(t+.38);
+ }catch(e){}
+}
+function updateBikeEngineAudio(t,dt,spd,spdN){
+ const B=audio&&audio.bike;if(!B)return;
+ const rpm=car.rpm||1500,thr=car.throttle||0,shiftCut=car.shiftTimer>0;
+ const rpmN=clamp((rpm-1500)/13000,0,1);
+ const limiter=rpm>14200?(Math.sin(t*170)>0?.28:1):1;
+ const cut=(shiftCut?.22:1)*limiter;
+ let startup=1;
+ if(B.startAt){
+  const since=t-B.startAt;
+  if(since<.16)startup=0;else if(since<.62)startup=clamp((since-.16)/.46,0,1);else B.startAt=0;
+ }
+ const f=rpm/30; // 50 Hz at idle → ~483 Hz at redline, with octave + half-order partials
+ B.osc1.frequency.setTargetAtTime(f,t,.022);
+ B.osc2.frequency.setTargetAtTime(f*1.007,t,.022);
+ B.osc3.frequency.setTargetAtTime(Math.max(28,f*.5),t,.026);
+ B.osc4.frequency.setTargetAtTime(f*1.996,t,.028);
+ B.vib.frequency.setTargetAtTime(5.5+rpm*.0009+thr*2.4,t,.1);
+ B.vibAmt.gain.setTargetAtTime(1.8+(1-rpmN)*2.2+thr*.9,t,.1);
+ B.body.frequency.setTargetAtTime(86+rpm*.010+thr*36,t,.05);
+ B.body.gain.setTargetAtTime(5.0+rpmN*2.6+thr*2.0,t,.05);
+ B.howl.frequency.setTargetAtTime(720+rpm*.105+thr*920,t,.05);
+ B.howl.gain.setTargetAtTime(5.0+rpmN*4.5+thr*4.2,t,.06);
+ B.scream.frequency.setTargetAtTime(2300+rpm*.150+thr*1050,t,.06);
+ B.scream.gain.setTargetAtTime(2.0+rpmN*4.1+thr*3.0,t,.07);
+ B.lp.frequency.setTargetAtTime((420+rpm*.34+thr*2350+spd*5)*(shiftCut?.36:1)*(rpm>14250?.55:1),t,.04);
+ B.lp.Q.setTargetAtTime(1.15+thr*.5+rpmN*.35,t,.08);
+ if(dt>0)B.load+=((car.throttle||0)-B.load)*Math.min(1,dt*11);
+ const ld=clamp(B.load*.62+thr*.38,0,1);
+ B.g1.gain.setTargetAtTime(.28+.14*ld+rpmN*.04,t,.05);
+ B.g2.gain.setTargetAtTime(.16+.12*ld+rpmN*.07,t,.05);
+ B.g3.gain.setTargetAtTime(.32-.16*rpmN+ld*.06,t,.05);
+ B.g4.gain.setTargetAtTime(.02+rpmN*.095*ld,t,.06);
+ B.inF.frequency.setTargetAtTime(520+rpm*.16+thr*900,t,.05);
+ B.inG.gain.setTargetAtTime((.05+thr*(.20+.20*rpmN))*cut,t,.05);
+ B.exF.frequency.setTargetAtTime(85+rpm*.024+thr*110,t,.05);
+ B.exOsc.frequency.setTargetAtTime(Math.max(30,f*.5),t,.04);
+ B.exG.gain.setTargetAtTime((.25+rpmN*.42+thr*.38)*cut,t,.045);
+ const whf=140+rpm*.055+spd*4.2;
+ B.whine.frequency.setTargetAtTime(whf,t,.08);
+ B.whineF.frequency.setTargetAtTime(whf*3.1,t,.08);
+ B.whineG.gain.setTargetAtTime((.008+.045*rpmN*rpmN*(.4+.6*ld))*(shiftCut?.4:1),t,.09);
+ const eGain=(.105+rpmN*.145+thr*(.20+.215*rpmN)+spdN*.036)*cut*startup;
+ B.gain.gain.setTargetAtTime(eGain,t,.035);
+ if(dt>0){
+  if(rpm>14150&&thr>.25&&t>B.nextPop&&Math.random()<.45){B.nextPop=t+.09+Math.random()*.11;playBikePop(.35+Math.random()*.3,rpm);}
+  else if(thr<.05&&rpm>6500&&spd>6&&t>B.nextPop&&Math.random()<.02){B.nextPop=t+.55+Math.random();playBikePop(.2+Math.random()*.15,rpm);}
+  B.lastThr=thr;
+ }
+}
 function updateAudio(dt=0){
  if(!audioCtx||!audio||!oscA||!engGain||!engFilter)return;
  const t=audioCtx.currentTime;
  const on=soundOn&&!paused;
  audio.master.gain.setTargetAtTime(on?1.0:0,t,.12);
  if(!on)return;
- const spd=Math.hypot(car.vx,car.vz),spdN=clamp(spd/62,0,1);
+ const bikeMode=vehicleMode==='bike';
+ const spd=Math.hypot(car.vx,car.vz),spdN=clamp(spd/(bikeMode?82:62),0,1);
+ if(bikeMode){
+  // motorcycle inline-four takes over; silence the coupe V8 and its turbo layers
+  updateBikeEngineAudio(t,dt,spd,spdN);
+  if(audio.eng&&audio.eng.turboG)audio.eng.turboG.gain.setTargetAtTime(0,t,.05);
+  if(audio.eng&&audio.eng.whineG)audio.eng.whineG.gain.setTargetAtTime(0,t,.05);
+  engGain.gain.setTargetAtTime(0,t,.035);
+ }else{
+  if(audio.bike)audio.bike.gain.gain.setTargetAtTime(0,t,.035);
  // engine note follows rpm: high-revving flat-plane V8 — chesty low-end growl, hard induction
  // honk and a metallic upper scream on throttle.
  const rpm=car.rpm||900,thr=car.throttle||0,shiftCut=car.shiftTimer>0;
@@ -4637,6 +5056,7 @@ function updateAudio(dt=0){
   if(overrun){
    if(t>=(E.nextCrackle||0)){E.nextCrackle=t+.11+Math.random()*.38;if(Math.random()<.92)playBackfireSound(.5+Math.random()*.5,rpm);}
   }else E.nextCrackle=Math.max(E.nextCrackle||0,t+.4);
+ }
  }
  // location-aware ambience (island vs Los Angeles)
  let coast,river,city,land,nature;
@@ -4754,7 +5174,7 @@ if(rootEl.classList.contains('touch')&&innerHeight>innerWidth){
 function setPaused(v){
  paused=v;
  if(pauseScreenEl)pauseScreenEl.classList.toggle('open',paused);
- if(paused){keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;stopHorn();}
+ if(paused){keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;jumpQueued=false;stopHorn();}
 }
 function resetCar(quiet=false){
  const s=START;const sfy=s.y!==undefined?s.y:groundHeight(s.x,s.z);
@@ -4767,11 +5187,55 @@ function resetCar(quiet=false){
  car.prevAvgH=undefined;car.terrainVy=0;
  car.terrainRumble=car.wheelImpact=0;
  for(const w of wheels){w.travel=w.travelVel=w.vib=w.phase=0;w.lastRel=undefined;w.lastGroundY=undefined;}
- car.shake=0;car.throttle=car.brake=car.handbrake=0;car.rpm=900;car.gear=1;car.shiftTimer=0;car.hitTimer=0;
+ car.shake=0;car.throttle=car.brake=car.handbrake=0;car.rpm=(vehicleMode==='bike'?BIKE_VEH.idleRpm:VEH.idleRpm);car.gear=1;car.shiftTimer=0;car.hitTimer=0;
  car.aLong=car.aLat=car.wheelSlip=car.driftAmount=car.brakeHard=car.longSlip=0;
  car.tireTemp=.34;car.surfMu=1.07;car.surfaceTempGrip=1;car.brakeTemp=0;car.vibAmp=0;
  car.absActive=car.tcsActive=false;car.absPhase=0;car.sinkage=0;car.slopeF=car.slopeR=0;car.slopeGrip=1;car.revTimer=0;
+ // clear airborne, jump and motorcycle balance state
+ car.airborne=false;car.airTime=0;car.airPitch=car.airRoll=car.airPitchVel=car.airRollVel=car.airVy=0;car.airLaunchSpd=0;
+ car.jumpCooldown=0;car.rawTerrainVyPrev=undefined;car.rampVy=0;car.rampArmed=false;car.hitLaunch=false;car.landImpact=0;
+ car.lean=car.leanVel=car.wheelie=car.wheelieVel=car.wheelieWobble=car.bikeSlide=0;jumpQueued=false;
  snapCamera();if(!quiet)showToast('تمت إعادة التموضع على الطريق',1800);
+}
+// ===== Vehicle switch: GT-R coupe ⇄ CBR-1000R sportbike =====
+function syncVehicleUI(){
+ const bike=vehicleMode==='bike';
+ rootEl.classList.toggle('bike',bike);
+ bikeRoot.visible=bike;tiltGroup.visible=!bike;wheelRoot.visible=!bike;
+ contactShadowTilt.scale.set(bike?.58:1,1,bike?.50:1);
+ if(vehBtnLabelEl)vehBtnLabelEl.textContent=bike?'سيارة':'دراجة';
+ if(vehBtnEl){
+  vehBtnEl.classList.toggle('bike',bike);vehBtnEl.setAttribute('aria-pressed',bike?'true':'false');
+  vehBtnEl.title=bike?'العودة إلى السيارة (B)':'تبديل إلى الدراجة النارية (B)';
+ }
+ if(vehicleNameEl)vehicleNameEl.textContent=bike?'CBR—1000R':'GT—R';
+ if(vehicleSubEl)vehicleSubEl.textContent=bike?'دراجة رياضية · 1000cc':'كوبيه رياضية · 2025';
+ if(touchDriftLabelEl)touchDriftLabelEl.textContent=bike?'ويلي':'انجراف';
+}
+function toggleVehicle(announce=true){
+ if(mapSwapBusy)return;
+ vehicleMode=vehicleMode==='bike'?'car':'bike';
+ const isBike=vehicleMode==='bike',V=isBike?BIKE_VEH:VEH;
+ // land any jump first, keep forward momentum, clear transient slide/air state so the new chassis starts clean
+ const fx=Math.sin(car.yaw),fz=Math.cos(car.yaw);
+ let vf=car.vx*fx+car.vz*fz;
+ if(car.airborne)vf=Math.hypot(car.vx,car.vz)*(car.speedF>=0?1:-1);
+ const gy=surfaceInfo(car.x,car.z,car.y).y;
+ car.y=gy;vf*=.9;
+ car.vx=fx*vf;car.vz=fz*vf;car.speedF=vf;car.speedR=0;car.slip=car.slipAngle=car.slipF=car.slipR=0;
+ car.yawRate=0;car.steer=car.steerAngle=0;car.pitch=car.roll=car.pitchDyn=car.rollDyn=car.pitchVel=car.rollVel=0;
+ car.bounce=car.bounceVel=car.yVel=0;car.prevAvgH=undefined;car.terrainVy=0;car.rawTerrainVyPrev=undefined;
+ car.airborne=false;car.airTime=0;car.airPitch=car.airRoll=car.airPitchVel=car.airRollVel=car.airVy=0;car.airLaunchSpd=0;car.landImpact=0;car.hitLaunch=false;
+ car.jumpCooldown=.12;car.lean=car.leanVel=car.wheelie=car.wheelieVel=car.wheelieWobble=car.bikeSlide=0;
+ car.gear=1;car.rpm=V.idleRpm;car.shiftTimer=.2;car.throttle=car.brake=car.handbrake=0;car.hitTimer=0;
+ car.wheelSlip=car.longSlip=car.driftAmount=car.revTimer=0;car.wheelSpin=car.wheelSpinR=0;
+ snapCamera();syncVehicleUI();
+ if(typeof carReflection!=='undefined')carReflection.markDirty();
+ if(audioCtx&&soundOn){
+  try{const t=audioCtx.currentTime;if(isBike){if(audio.bike)audio.bike.startAt=t;}else if(audio.eng){audio.eng.startAt=t;}}catch(e){}
+ }
+ pulseHaptic(isBike?[12,26,14]:10);
+ if(announce)showToast(isBike?'دراجة رياضية CBR—1000R · W تسارع · Space ويلي · J قفز':'سيارة رياضية GT—R · B للتبديل',2400);
 }
 addEventListener('keydown',e=>{
  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();
@@ -4783,10 +5247,12 @@ addEventListener('keydown',e=>{
  else if(e.code==='KeyM')switchMap(activeMapId==='island'?'la':'island');
  else if(e.code==='KeyF')setFXEnabled(!fxEnabled);
  else if(e.code==='KeyN')toggleNight();
+ else if(e.code==='KeyB')toggleVehicle();
+ else if(e.code==='KeyJ')jumpQueued=true;
  else if(e.code==='KeyH')startHorn();
 });
 addEventListener('keyup',e=>{if(e.code==='KeyH')stopHorn();keys.delete(e.code);});
-addEventListener('blur',()=>{keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;stopHorn();});
+addEventListener('blur',()=>{keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;jumpQueued=false;stopHorn();});
 // ===== Camera controls: wheel / pinch to zoom, drag to orbit, double-click to reset =====
 const camPointers=new Map();
 let camPinchDist=0;
@@ -4844,7 +5310,7 @@ if(pauseBtnEl)pauseBtnEl.addEventListener('click',()=>setPaused(!paused));
 if(resumeBtnEl)resumeBtnEl.addEventListener('click',()=>setPaused(false));
 if(colorBtnEl)colorBtnEl.addEventListener('click',()=>{
  const old=paintIdx;paintIdx=(paintIdx+1)%carPaintMats.length;
- tiltGroup.traverse(o=>{if(o.isMesh&&o.material===carPaintMats[old])o.material=carPaintMats[paintIdx];});
+ carRoot.traverse(o=>{if(o.isMesh&&o.material===carPaintMats[old])o.material=carPaintMats[paintIdx];});
  carPaint=carPaintMats[paintIdx];
  if(swatchEl)swatchEl.style.background='#'+carPaintColors[paintIdx].toString(16).padStart(6,'0');
  showToast('لون جديد: '+['أحمر غروب','أزرق محيطي','أبيض لؤلؤي','أسود أوبسيديان','ذهبي صحراوي','أخضر ساحل'][paintIdx],1500);
@@ -4865,6 +5331,8 @@ bindHold(document.querySelector('#touchBrake'),()=>{input.brake=true;},()=>{inpu
 bindHold(document.querySelector('#touchLeft'),()=>{input.left=true;},()=>{input.left=false;});
 bindHold(document.querySelector('#touchRight'),()=>{input.right=true;},()=>{input.right=false;});
 bindHold(document.querySelector('#touchDrift'),()=>{input.drift=true;},()=>{input.drift=false;});
+bindHold(document.querySelector('#touchJump'),()=>{jumpQueued=true;},()=>{});
+if(vehBtnEl)vehBtnEl.addEventListener('click',()=>{unlockAudio();toggleVehicle();});
 function onViewportChange(){
  // keep phone GPUs responsive: slightly lower pixel cap while the on-screen controls are active
  renderer.setPixelRatio(computePixelRatio());
@@ -4890,6 +5358,8 @@ const VEH={
 };
 // collision footprint: four circles at the body corners ([lateral, longitudinal] offsets, radius .66 → 1.94 × 4.32 m)
 const CAR_RADIUS=.66,CAR_PTS=[[.31,1.5],[-.31,1.5],[.31,-1.5],[-.31,-1.5]];
+// motorcycle footprint: two compact contact discs along the centreline
+const BIKE_RADIUS=.36,BIKE_PTS=[[0,.70],[0,-.64]];
 const TORQUE_CURVE=[[800,300],[1500,382],[2500,440],[3500,480],[4500,504],[5500,498],[6500,452],[7400,372],[7900,280]];
 function engineTorque(rpm){
  const c=TORQUE_CURVE;
@@ -4898,6 +5368,26 @@ function engineTorque(rpm){
   if(rpm<=c[i+1][0]){const t=(rpm-c[i][0])/(c[i+1][0]-c[i][0]);return mix(c[i][1],c[i+1][1],t);}
  }
  return c[c.length-1][1]*Math.max(.2,1-(rpm-c[c.length-1][0])/1800);
+}
+// ---- motorcycle (1000cc inline-four) dynamics: ~210 kg wet, 112 Nm peak, 6-speed close-ratio box ----
+const BIKE_VEH={
+ mass:236, g:9.81, wheelbase:1.45, lf:.73, lr:.72, track:.44, cgHeight:.60,
+ wheelRadius:BIKE_WHEEL_R, yawInertia:210,
+ idleRpm:1500, redline:14200, upshiftRpm:12850, downshiftRpm:5200,
+ gears:[2.72,1.98,1.56,1.30,1.10,.94], reverse:2.6, finalDrive:3.12, efficiency:.93,
+ brakeForce:5600, handbrakeForce:1900, maxSpeed:83, maxReverse:7.5,
+ dragK:.5*1.225*.30*.72, rollRes:.017,
+ downforceK:0, loadSens:.08,
+ maxSteerLow:.42, maxSteerHigh:.052, steerVisualScale:1.0
+};
+const BIKE_TORQUE_CURVE=[[1500,58],[3000,70],[5500,86],[8000,98],[10000,107],[11500,112],[12800,108],[13800,96],[14500,72],[15000,40]];
+function bikeTorque(rpm){
+ const c=BIKE_TORQUE_CURVE;
+ if(rpm<=c[0][0])return c[0][1]*.7;
+ for(let i=0;i<c.length-1;i++){
+  if(rpm<=c[i+1][0]){const t=(rpm-c[i][0])/(c[i+1][0]-c[i][0]);return mix(c[i][1],c[i+1][1],t);}
+ }
+ return 20;
 }
 // Pacejka Magic Formula lateral tyre curve: peak grip near ~8-9° slip, then a progressive fall-off
 // that keeps slides catchable while still rewarding smooth steering inputs.
@@ -4921,7 +5411,62 @@ function surfaceGrip(surf,x,z){
  if(ri.d<ri.half+ri.bank*.55)return {mu:.57,roll:6.5,bump:.011,soft:5.0,type:'grass',label:'عشب رطب',dust:'mud',track:1};
  return {mu:.66,roll:4.8,bump:.009,soft:3.8,type:'grass',label:'عشب',dust:'grass',track:1};
 }
+// Airborne integration: ballistic vertical motion lives in updateVehicle; this handles horizontal travel,
+// reduced air drag, light collision reflection and keeping the vehicle inside the world while it flies.
+function stepAirborne(h,thr,brk,driftKey,steerIn){
+ const isBike=vehicleMode==='bike',V=isBike?BIKE_VEH:VEH;
+ let fx=Math.sin(car.yaw),fz=Math.cos(car.yaw),rx=Math.cos(car.yaw),rz=-Math.sin(car.yaw);
+ let vf=car.vx*fx+car.vz*fz,vl=car.vx*rx+car.vz*rz;
+ vf+=(-V.dragK*vf*Math.abs(vf)/V.mass)*h;
+ vl*=Math.exp(-h*.22);
+ car.yaw=car.yaw+car.yawRate*h;
+ fx=Math.sin(car.yaw);fz=Math.cos(car.yaw);rx=Math.cos(car.yaw);rz=-Math.sin(car.yaw);
+ car.vx=fx*vf+rx*vl;car.vz=fz*vf+rz*vl;
+ car.speedF=vf;car.speedR=vl;car.slip=vl;car.slipAngle=Math.atan2(vl,Math.max(Math.abs(vf),1.2));
+ car.aLong*=Math.exp(-h*2);car.aLat*=Math.exp(-h*2);
+ car.wheelSlip*=Math.exp(-h*5);car.longSlip*=Math.exp(-h*5);car.driftAmount*=Math.exp(-h*3);
+ car.absActive=false;car.tcsActive=false;car.handbrake=0;
+ let nx=car.x+car.vx*h,nz=car.z+car.vz*h;
+ const bodyPts=isBike?BIKE_PTS:CAR_PTS,bodyR=isBike?BIKE_RADIUS:CAR_RADIUS;
+ for(const [pLat,pLon] of bodyPts){
+  const cx=nx+fx*pLon+rx*pLat,cz=nz+fz*pLon+rz*pLat;
+  for(const c of (activeMapId==='la'&&LA?LA.colliders:colliders)){
+   const ddx0=c.x-nx,ddz0=c.z-nz;if(ddx0*ddx0+ddz0*ddz0>150)continue;
+   let nX=0,nZ=0,pen=0;
+   if(c.type==='circle'){
+    const ddx=cx-c.x,ddz=cz-c.z,d=Math.hypot(ddx,ddz),min=bodyR+c.r;
+    if(d<min){if(d>1e-4){nX=ddx/d;nZ=ddz/d;}else{nX=-fx;nZ=-fz;}pen=min-d;}
+   }else{
+    const cr=Math.cos(c.rot||0),sr=Math.sin(c.rot||0);
+    const ddx=cx-c.x,ddz=cz-c.z;
+    const lx=clamp(ddx*cr-ddz*sr,-c.hw,c.hw),lz=clamp(ddx*sr+ddz*cr,-c.hd,c.hd);
+    const qx=c.x+lx*cr+lz*sr,qz=c.z-lx*sr+lz*cr;
+    const ex=cx-qx,ez=cz-qz,d=Math.hypot(ex,ez);
+    if(d<bodyR){if(d>1e-4){nX=ex/d;nZ=ez/d;pen=bodyR-d;}else{nX=-fx;nZ=-fz;pen=.1;}}
+   }
+   if(pen>0){
+    nx+=nX*pen;nz+=nZ*pen;
+    const vn=car.vx*nX+car.vz*nZ;
+    if(vn<0){
+     const j=-1.18*vn;
+     car.vx+=j*nX;car.vz+=j*nZ;
+     car.yawRate=clamp(car.yawRate+(rand()-.5)*1.6,-3.4,3.4);
+     car.airRollVel+=clamp((rand()-.5)*2.2,-2,2);
+     car.airPitchVel+=clamp((rand()-.5)*1.2,-1.4,1.4);
+     if(-vn>3){car.shake=Math.min(1.1,car.shake+clamp(-vn*.035,0,.35));if(typeof playImpactSound==='function'&&-vn>5)playImpactSound(Math.min(-vn,8));stepImpact=Math.max(stepImpact,-vn*.7);}
+    }
+   }
+  }
+ }
+ let blockedAir=false;
+ if(activeMapId==='la'&&LA&&LA.outOfBounds(nx,nz))blockedAir=true;
+ if(groundHeight(nx,nz)<seaLevel-.9&&car.y<seaLevel+1.2)blockedAir=true;
+ if(blockedAir){nx=car.x;nz=car.z;car.vx*=-.22;car.vz*=-.22;car.yawRate*=.5;car.airRollVel*=.4;}
+ car.x=nx;car.z=nz;
+}
 function stepVehicle(h,thr,brk,driftKey,steerIn){
+ const V=vehicleMode==='bike'?BIKE_VEH:VEH;
+ const isBike=vehicleMode==='bike';
  let fx=Math.sin(car.yaw),fz=Math.cos(car.yaw),rx=Math.cos(car.yaw),rz=-Math.sin(car.yaw);
  let vf=car.vx*fx+car.vz*fz,vl=car.vx*rx+car.vz*rz;
  const speed=Math.hypot(vf,vl),aspeed=Math.abs(vf);
@@ -4953,12 +5498,14 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  car.offRoad=offRoadNow;car.onGrass=!car.onRoad&&ginfo.type==='grass';car.onSand=ginfo.type==='sand';
  car.surfaceGrip=mu;car.surfaceType=ginfo.type;car.surfaceLabel=ginfo.label||'أسفلت';car.surfaceTrack=ginfo.track||0;car.surfaceDust=ginfo.dust||'';
  car.sinkage+=((car.offRoad?1:0)-car.sinkage)*Math.min(1,h*3.5);
- const handbrake=driftKey?1:0;car.handbrake=handbrake;
+ const bikeWheelieKey=isBike&&driftKey&&thr>.35&&vf>2;
+ const handbrake=driftKey&&!bikeWheelieKey?1:0;car.handbrake=handbrake;
  // ---- steering angle: speed-sensitive lock, opening up to full lock for counter-steer while drifting ----
  const slipAbs=Math.abs(car.slipAngle||0);
  const driftAssist=clamp((driftKey?1:0)+smoothstep(.07,.22,slipAbs),0,1);
- const gripAngle=Math.atan(VEH.wheelbase*mu*VEH.g*1.08/Math.max(aspeed*aspeed,6));
- const steerLock=Math.min(VEH.maxSteerLow,mix(Math.max(VEH.maxSteerHigh,gripAngle*1.12),VEH.maxSteerLow,driftAssist));
+ const gripAngle=Math.atan(V.wheelbase*mu*V.g*1.08/Math.max(aspeed*aspeed,6));
+ let steerLock=Math.min(V.maxSteerLow,mix(Math.max(V.maxSteerHigh,gripAngle*1.12),V.maxSteerLow,driftAssist));
+ if(isBike&&car.wheelie>.10)steerLock*=1-clamp(car.wheelie/.55,0,1)*.34;
  const steerTarget=car.steer*steerLock;
  car.steerAngle+=(steerTarget-car.steerAngle)*Math.min(1,h*(driftAssist>.5?13:10));
  // loose ground tugs the front wheels along ruts — subtle bump-steer on grass, sand & dirt
@@ -4967,65 +5514,67 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  // ---- gear selection & auto shift ----
  if(car.shiftTimer>0)car.shiftTimer=Math.max(0,car.shiftTimer-h);
  if(car.gear===-1){
-  if(thr&&!brk&&car.speedF>=-0.6&&car.shiftTimer<=0){car.gear=1;car.shiftTimer=.24;}
+  if(thr&&!brk&&car.speedF>=-0.6&&car.shiftTimer<=0){car.gear=1;car.shiftTimer=isBike?.10:.24;}
   car.revTimer=0;
  }else if(brk&&!thr&&car.speedF<=0.55&&car.shiftTimer<=0){
   // brief brake-hold before reverse engages so slowing to a stop on a hill does not lurch backwards
   car.revTimer=(car.revTimer||0)+h;
-  if(car.revTimer>.24){car.gear=-1;car.shiftTimer=.28;car.revTimer=0;}
+  if(car.revTimer>.24){car.gear=-1;car.shiftTimer=isBike?.16:.28;car.revTimer=0;}
  }else car.revTimer=0;
  let driveIn=0,brakeIn=0;
  if(car.gear===-1){driveIn=brk?1:0;brakeIn=(thr&&!brk)?1:0;}
  else{driveIn=thr?1:0;brakeIn=brk?1:0;}
- const ratio=car.gear===-1?-VEH.reverse:VEH.gears[car.gear-1];
- const totalRatio=ratio*VEH.finalDrive;
+ const ratio=car.gear===-1?-V.reverse:V.gears[car.gear-1];
+ const totalRatio=ratio*V.finalDrive;
  const absRatio=Math.abs(totalRatio);
- const wheelRpm=aspeed/VEH.wheelRadius*60/(2*Math.PI)*absRatio;
+ const wheelRpm=aspeed/V.wheelRadius*60/(2*Math.PI)*absRatio;
  // engine speed follows drivetrain with clutch slip at launch / lag on shifts
  let targetRpm;
  if(car.gear===-1){
-  targetRpm=VEH.idleRpm+Math.min(1,aspeed/VEH.maxReverse)*(VEH.redline-VEH.idleRpm)*.80+(driveIn?320:0);
+  targetRpm=V.idleRpm+Math.min(1,aspeed/V.maxReverse)*(V.redline-V.idleRpm)*.80+(driveIn?320:0);
  }else{
-  const launch=car.gear===1?driveIn*(1-smoothstep(0,9,aspeed))*1450:0;
-  targetRpm=Math.max(VEH.idleRpm+(driveIn?110:0),wheelRpm,VEH.idleRpm+launch);
+  const launch=car.gear===1?driveIn*(1-smoothstep(0,isBike?13:9,aspeed))*(isBike?3100:1450):0;
+  targetRpm=Math.max(V.idleRpm+(driveIn?(isBike?180:110):0),wheelRpm,V.idleRpm+launch);
  }
- if(car.shiftTimer>0&&car.gear>0)targetRpm=Math.max(VEH.idleRpm,wheelRpm*.98);
- if(driveIn>.2)targetRpm+=clamp(car.wheelSlip||0,0,1.4)*820;
- car.rpm+=(targetRpm-car.rpm)*Math.min(1,h*(car.shiftTimer>0?10.5:9.0));
- car.rpm=clamp(car.rpm,VEH.idleRpm,7900);
+ if(car.shiftTimer>0&&car.gear>0)targetRpm=Math.max(V.idleRpm,wheelRpm*.98);
+ if(driveIn>.2)targetRpm+=clamp(car.wheelSlip||0,0,1.4)*(isBike?1400:820);
+ car.rpm+=(targetRpm-car.rpm)*Math.min(1,h*(isBike?(car.shiftTimer>0?17:14):(car.shiftTimer>0?10.5:9.0)));
+ car.rpm=clamp(car.rpm,V.idleRpm,V.redline+450);
  if(car.shiftTimer<=0&&car.gear>0){
-  const lowerRpmFor=g=>aspeed/VEH.wheelRadius*60/(2*Math.PI)*VEH.gears[g-1]*VEH.finalDrive;
-  if(car.rpm>VEH.upshiftRpm&&car.gear<VEH.gears.length&&driveIn>.05){car.gear++;car.shiftTimer=.19;}
-  else if(car.gear>1&&(car.rpm<VEH.downshiftRpm||(driveIn>.82&&car.rpm<3350)||(driveIn<.06&&descending>.12&&car.rpm<3500))&&lowerRpmFor(car.gear-1)<VEH.upshiftRpm*.97){car.gear--;car.shiftTimer=.15;}
+  const lowerRpmFor=g=>aspeed/V.wheelRadius*60/(2*Math.PI)*V.gears[g-1]*V.finalDrive;
+  if(car.rpm>V.upshiftRpm&&car.gear<V.gears.length&&driveIn>.05){car.gear++;car.shiftTimer=isBike?.085:.19;}
+  else if(car.gear>1&&(car.rpm<V.downshiftRpm||(driveIn>.82&&car.rpm<V.redline*.45)||(driveIn<.06&&descending>.12&&car.rpm<V.redline*.47))&&lowerRpmFor(car.gear-1)<V.upshiftRpm*.97){car.gear--;car.shiftTimer=isBike?.07:.15;}
  }
  // ---- engine torque, drive force & engine braking ----
- const torque=engineTorque(car.rpm)*driveIn;
+ const torqueFn=isBike?bikeTorque:engineTorque;
+ const torque=torqueFn(car.rpm)*driveIn;
  const cut=car.shiftTimer>0?.08:1;
- let driveForce=torque*totalRatio*VEH.efficiency/VEH.wheelRadius*cut;
+ let driveForce=torque*totalRatio*V.efficiency/V.wheelRadius*cut;
  // low-range torque multiplication for trail work — lets the car pull cleanly up steep loose grades
  const trailLow=offRoadNow?1+.26*(1-smoothstep(3,18,aspeed)):1;
  driveForce*=trailLow;
- if(car.gear>0&&vf>VEH.maxSpeed)driveForce=Math.min(0,driveForce);
- if(car.gear===-1&&vf<-VEH.maxReverse)driveForce=Math.max(0,driveForce);
+ if(car.gear>0&&vf>V.maxSpeed)driveForce=Math.min(0,driveForce);
+ if(car.gear===-1&&vf<-V.maxReverse)driveForce=Math.max(0,driveForce);
  // engine braking is boosted on descents so the car stays composed on long hill drops
- if(driveIn<.05&&aspeed>.6)driveForce-=Math.sign(vf)*engineTorque(car.rpm)*.115*absRatio*VEH.efficiency/VEH.wheelRadius*(1+descending*2.35);
+ if(driveIn<.05&&aspeed>.6)driveForce-=Math.sign(vf)*torqueFn(car.rpm)*(isBike?.075:.115)*absRatio*V.efficiency/V.wheelRadius*(1+descending*2.35);
+ if(isBike&&car.wheelie>.08)driveForce*=1-clamp(car.wheelie/.62,0,1)*.22;
  // ---- vertical loads: static + aerodynamic downforce + longitudinal weight transfer ----
- const mg=VEH.mass*VEH.g,L=VEH.wheelbase;
- const downforce=VEH.downforceK*aspeed*aspeed; // plants the car at speed like a real GT
- let Fzf=mg*VEH.lr/L-VEH.mass*car.aLong*VEH.cgHeight/L+downforce*.44;
- let Fzr=mg*VEH.lf/L+VEH.mass*car.aLong*VEH.cgHeight/L+downforce*.56;
+ const mg=V.mass*V.g,L=V.wheelbase;
+ const downforce=V.downforceK*aspeed*aspeed; // plants the car at speed like a real GT
+ let Fzf=mg*V.lr/L-V.mass*car.aLong*V.cgHeight/L+downforce*.44;
+ let Fzr=mg*V.lf/L+V.mass*car.aLong*V.cgHeight/L+downforce*.56;
  Fzf=clamp(Fzf,mg*.14,mg*.86+downforce*.5);Fzr=clamp(Fzr,mg*.14,mg*.86+downforce*.5);
  // tyre load sensitivity: grip is slightly sub-linear with load, so weight transfer makes the
  // outside tyre work harder while the light inside tyre gives up earlier — this is what gives
  // the car its weighty, progressive breakaway instead of infinite arcade grip.
- const refF=mg*VEH.lr/L,refR=mg*VEH.lf/L;
+ const refF=mg*V.lr/L,refR=mg*V.lf/L;
  // lateral load transfer: weight rolls onto the outside tyres as lateral g builds. Because tyre
  // grip is load-sensitive, the loaded outside gains less than the light inside loses, so each
  // axle sheds a little total grip — more at the front (stiffer roll bar) for a progressive slide.
- const latTr=VEH.mass*Math.abs(car.aLat)*VEH.cgHeight/Math.max(VEH.track,1);
+ const latTr=isBike?0:V.mass*Math.abs(car.aLat)*V.cgHeight/Math.max(V.track,1);
  const latF=clamp(latTr*.54/refF,0,.62),latR=clamp(latTr*.46/refR,0,.62);
- const muF=mu*FRONT_GRIP*(1-VEH.loadSens*clamp(Fzf/refF-1,-.55,.8))*(1-VEH.loadSens*latF*latF*1.9);
- const muR=mu*REAR_GRIP*(1-VEH.loadSens*clamp(Fzr/refR-1,-.55,.8))*(1-VEH.loadSens*latR*latR*1.9);
+ const muF=mu*FRONT_GRIP*(1-V.loadSens*clamp(Fzf/refF-1,-.55,.8))*(1-V.loadSens*latF*latF*1.9);
+ const muR=mu*REAR_GRIP*(1-V.loadSens*clamp(Fzr/refR-1,-.55,.8))*(1-V.loadSens*latR*latR*1.9);
  // ---- brakes, ABS & handbrake ----
  // brake thermal model: repeated hard stops heat the discs and slightly fade line pressure,
  // while airflow at speed cools them back down
@@ -5036,7 +5585,7 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  if(brakeIn>0&&aspeed>.15){
   // electronic brake distribution: front share tracks the current axle loads, moving forward under
   // braking and on descents so the car stays straight and uses all available grip
-  const bf=brakeIn*VEH.brakeForce*brakeFade,frontShare=clamp(Fzf/(Fzf+Fzr)*(1.12+descending*.30),.56,.78),wantF=bf*frontShare,wantR=bf*(1-frontShare);
+  const bf=brakeIn*V.brakeForce*brakeFade,frontShare=isBike?clamp(Fzf/(Fzf+Fzr)*(1.6+descending*.35),.70,.88):clamp(Fzf/(Fzf+Fzr)*(1.12+descending*.30),.56,.78),wantF=bf*frontShare,wantR=bf*(1-frontShare);
   // ABS: when requested brake torque would lock a tyre, pulse line pressure so the front keeps steering
   car.absActive=brakeIn>.55&&aspeed>4.5&&(wantF>muF*Fzf*.92||wantR>muR*Fzr*.92);
   if(car.absActive){
@@ -5050,23 +5599,24 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
   }
  }
  let FxHand=0;
- if(handbrake&&aspeed>.4)FxHand=-Math.sign(vf)*Math.min(VEH.handbrakeForce,muR*Fzr*.72);
+ if(handbrake&&aspeed>.4)FxHand=-Math.sign(vf)*Math.min(V.handbrakeForce,muR*Fzr*.72);
  // ---- rear traction limit / wheelspin (stability control trims torque under cornering & slides unless drifting) ----
  // Slight front-biased understeer balance (front axle does the steering, rear axle puts power down).
- const rearGripMul=handbrake?.44:(driftKey?.87:mix(1,.95,smoothstep(.16,.5,slipAbs)));
+ const rearGripMul=handbrake?(isBike?.55:.44):(driftKey&&!isBike?.87:mix(1,isBike?.98:.95,smoothstep(.16,.5,slipAbs)));
  // low-grip terrain sends some torque forward like an AWD system so loose hills stay climbable;
  // sealed asphalt keeps the rear-biased balance that makes power-on drifts work
- const frontAssist=car.offRoad?.85:.18;
+ const frontAssist=isBike?0:(car.offRoad?.85:.18);
  const drivenLoad=Fzr+Fzf*frontAssist;
  const maxRearTrac=muR*drivenLoad*(handbrake?.9:.97);
  const cornering=smoothstep(.03,.16,Math.abs(delta))*smoothstep(3,16,aspeed);
  const slide=smoothstep(.045,.19,slipAbs);
- const yawTarget=vf*Math.tan(delta)/VEH.wheelbase;
+ const yawTarget=vf*Math.tan(delta)/V.wheelbase;
  const yawErr=Math.abs(car.yawRate-yawTarget);
  // Stability control steps aside when the driver is holding a slide on throttle or counter-steering,
  // so drift entry (handbrake / Scandinavian flick) and throttle-on drifts stay controllable.
  const counter=(-Math.sign(car.slipAngle||0)*steerIn)>.25;
- let tcCut=driftKey?0:clamp(.42*cornering+.64*slide+.24*smoothstep(.18,.6,yawErr)+.30*clamp(car.wheelSlip||0,0,1.2),0,.90);
+ let tcCut=(driftKey&&!isBike)?0:clamp(.42*cornering+.64*slide+.24*smoothstep(.18,.6,yawErr)+.30*clamp(car.wheelSlip||0,0,1.2),0,.90);
+ if(isBike)tcCut*=.55;
  if(slide>.22&&thr>.35&&counter)tcCut*=.35;
  const driveForceEff=driveForce*(1-tcCut);
  let FxRdrive=clamp(driveForceEff,-maxRearTrac,maxRearTrac);
@@ -5085,8 +5635,8 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  const FxR=FxRdrive+FxBr+FxHand;
  // ---- lateral tyre forces from slip angles ----
  const vDen=Math.max(aspeed,1.1);
- const alphaF=(vl+car.yawRate*VEH.lf-vf*delta)/vDen;
- const alphaR=(vl-car.yawRate*VEH.lr)/vDen;
+ const alphaF=(vl+car.yawRate*V.lf-vf*delta)/vDen;
+ const alphaR=(vl-car.yawRate*V.lr)/vDen;
  const latCapF=Math.sqrt(Math.max(0,(muF*Fzf)**2-FxF*FxF));
  const latCapR=Math.sqrt(Math.max(0,(muR*Fzr*rearGripMul)**2-(FxR*.82)**2));
  const fade=clamp(speed/1.5,0,1);
@@ -5101,26 +5651,27 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
   car.tireTemp=clamp((car.tireTemp||0)+(heatIn*(1.3-(car.tireTemp||0))-cool+.018)*h,0,1.2);
  }
  // ---- yaw dynamics + stability assist (off while drifting or right after an impact so collisions can deflect the car) ----
- let Mz=VEH.lf*FyF*Math.cos(delta)-VEH.lr*FyR;
+ let Mz=V.lf*FyF*Math.cos(delta)-V.lr*FyR;
  // aerodynamic yaw damping + weathervane stability: air loads grow with speed², gently resisting
  // rapid rotation so fast sweepers feel planted without dulling low-speed rotation
- const aeroDamp=VEH.yawInertia*.46*smoothstep(14,52,speed)*(smoothstep(20,60,speed)*.5+.5);
+ const aeroDamp=V.yawInertia*(isBike?.72:.46)*smoothstep(14,52,speed)*(smoothstep(20,60,speed)*.5+.5);
  Mz-=car.yawRate*aeroDamp;
- if(!driftKey&&vf>2.5&&speed>3){
+ const yawAssistOn=isBike?!handbrake:!driftKey;
+ if(yawAssistOn&&vf>2.5&&speed>3){
   const assist=mix(1,.10,clamp(car.hitTimer/.24,0,1));
-  const gripMax=mu*VEH.g*.90;
+  const gripMax=mu*V.g*(isBike?.96:.90);
   const maxYaw=gripMax/Math.max(speed,5);
-  let target=vf*Math.tan(delta)/VEH.wheelbase;
-  target=clamp(target,-maxYaw,maxYaw)*mix(1,.9,smoothstep(6,50,speed));
-  Mz+=VEH.yawInertia*(target-car.yawRate)*2.85*assist;
+  let target=vf*Math.tan(delta)/V.wheelbase;
+  target=clamp(target,-maxYaw,maxYaw)*mix(1,isBike?.94:.9,smoothstep(6,50,speed));
+  Mz+=V.yawInertia*(target-car.yawRate)*(isBike?9.2:2.85)*assist;
   const beta=Math.atan2(vl,Math.max(vf,2));
-  const betaLim=.058;
-  if(vf>4&&Math.abs(beta)>betaLim)Mz+=Math.sign(beta)*VEH.yawInertia*Math.min(1.6,Math.abs(beta)-betaLim)*2.7*assist;
+  const betaLim=isBike?.072:.058;
+  if(vf>4&&Math.abs(beta)>betaLim)Mz+=Math.sign(beta)*V.yawInertia*Math.min(1.6,Math.abs(beta)-betaLim)*(isBike?8.5:2.7)*assist;
  }
  // ---- aerodynamic drag, cornering scrub & rolling resistance ----
- const FxDrag=-VEH.dragK*vf*Math.abs(vf);
+ const FxDrag=-V.dragK*vf*Math.abs(vf);
  // rolling resistance rises slightly with speed (tyre hysteresis + bearing drag)
- const FxRoll=aspeed>.12?-Math.sign(vf)*(VEH.rollRes*mg*ginfo.roll*(1+aspeed*.0022)+aspeed*.55):0;
+ const FxRoll=aspeed>.12?-Math.sign(vf)*(V.rollRes*mg*ginfo.roll*(1+aspeed*.0022)+aspeed*.55):0;
  // tyre scrub: sliding the front/rear contact patches sideways bleeds speed like real slip angles do
  const scrub=(Math.abs(alphaF)*Math.abs(FyF)+Math.abs(alphaR)*Math.abs(FyR))*.5;
  const FxScrub=aspeed>.5?-Math.sign(vf)*Math.min(scrub,mg*.45):0;
@@ -5128,20 +5679,20 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  const FxSoft=(ginfo.soft&&aspeed>.4)?-Math.sign(vf)*ginfo.soft*vf*vf*(1+car.wheelSlip*.55+car.sinkage*.25):0;
  // downhill pull along both axes of the chassis frame (makes hills feel heavy and lets steep banks slide)
  const sinSlopeF=-slopeF/Math.sqrt(1+slopeF*slopeF),sinSlopeR=-slopeR/Math.sqrt(1+slopeR*slopeR);
- const FxSlope=VEH.mass*VEH.g*sinSlopeF;
- const FySlope=VEH.mass*VEH.g*sinSlopeR;
+ const FxSlope=V.mass*V.g*sinSlopeF;
+ const FySlope=V.mass*V.g*sinSlopeR;
  const FxTotal=FxF+FxR+FxDrag+FxRoll+FxScrub+FxSoft+FxSlope;
  const FyTotal=FyF+FyR+FySlope;
  // ---- integrate local velocities in the rotating body frame ----
- vf+=(FxTotal/VEH.mass+car.yawRate*vl)*h;
- vl+=(FyTotal/VEH.mass-car.yawRate*vf)*h;
- car.yawRate=clamp(car.yawRate+(Mz/VEH.yawInertia)*h,-3.4,3.4);
- car.aLong+=(FxTotal/VEH.mass-car.aLong)*Math.min(1,h*7);
- car.aLat+=(FyTotal/VEH.mass-car.aLat)*Math.min(1,h*9);
+ vf+=(FxTotal/V.mass+car.yawRate*vl)*h;
+ vl+=(FyTotal/V.mass-car.yawRate*vf)*h;
+ car.yawRate=clamp(car.yawRate+(Mz/V.yawInertia)*h,-3.4,3.4);
+ car.aLong+=(FxTotal/V.mass-car.aLong)*Math.min(1,h*7);
+ car.aLat+=(FyTotal/V.mass-car.aLat)*Math.min(1,h*9);
  car.brakeHard=brakeIn>.7&&aspeed>6?1:0;
  // static friction / driveline hold a parked car on moderate grades; brakes or handbrake hold it on steep ones
  if(Math.hypot(vf,vl)<.35&&!driveIn&&(brakeIn>.05||handbrake||slopeMag<.34)){vf=0;vl=0;car.yawRate*=.55;}
- vf=clamp(vf,-VEH.maxReverse-.5,VEH.maxSpeed+1.5);
+ vf=clamp(vf,-V.maxReverse-.5,V.maxSpeed+1.5);
  car.yaw+=car.yawRate*h;
  fx=Math.sin(car.yaw);fz=Math.cos(car.yaw);rx=Math.cos(car.yaw);rz=-Math.sin(car.yaw);
  car.vx=fx*vf+rx*vl;car.vz=fz*vf+rz*vl;
@@ -5153,8 +5704,9 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  let nx=car.x+car.vx*h,nz=car.z+car.vz*h;
  let hit=false,impact=0,contactX=0,contactZ=0;
  const contacts=[];let pushX=0,pushZ=0,maxPen=0;
- for(const [pLat,pLon] of CAR_PTS){
-  const cx=nx+fx*pLon+rx*pLat,cz=nz+fz*pLon+rz*pLat,R=CAR_RADIUS;
+ const bodyPts=isBike?BIKE_PTS:CAR_PTS,bodyR=isBike?BIKE_RADIUS:CAR_RADIUS;
+ for(const [pLat,pLon] of bodyPts){
+  const cx=nx+fx*pLon+rx*pLat,cz=nz+fz*pLon+rz*pLat,R=bodyR;
   for(const c of (activeMapId==='la'&&LA?LA.colliders:colliders)){
    const ddx0=c.x-nx,ddz0=c.z-nz;if(ddx0*ddx0+ddz0*ddz0>150)continue;
    let nX=0,nZ=0,pen=0;
@@ -5190,7 +5742,7 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  }
  // group contacts by surface normal into manifolds: symmetric corners share one impulse → no phantom spin
  if(contacts.length){
-  const invM=1/VEH.mass,invI=1/VEH.yawInertia;
+  const invM=1/V.mass,invI=1/V.yawInertia;
   const mans=[];
   for(const ct of contacts){
    let man=null;
@@ -5225,7 +5777,7 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
     const jt=clamp(-vt/m.denom,-j*.24,j*.24);
     const dvx=(j*m.nX+jt*m.tx)*invM,dvz=(j*m.nZ+jt*m.tz)*invM;
     car.vx+=dvx;car.vz+=dvz;
-    car.yawRate=clamp(car.yawRate+(m.relZ*dvx-m.relX*dvz)*VEH.mass*invI,-3.4,3.4);
+    car.yawRate=clamp(car.yawRate+(m.relZ*dvx-m.relX*dvz)*V.mass*invI,-3.4,3.4);
     m.e=0;
    }
   }
@@ -5234,6 +5786,17 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
   const vf2=car.vx*fx+car.vz*fz,vl2=car.vx*rx+car.vz*rz;
   car.speedF=vf2;car.speedR=vl2;car.slip=vl2;
   car.vx*=.995;car.vz*=.995;
+ }
+ // hard impacts pop the vehicle into the air with a tumble: convert some collision energy into lift and spin
+ if(impact>4.4&&!car.airborne){
+  car.airborne=true;car.airTime=0;car.airLaunchSpd=Math.hypot(car.vx,car.vz);
+  car.airVy=clamp(impact*(isBike?.62:.56)+(isBike?.4:0),2.4,11);
+  const sideV=Math.sign(car.speedR||vl||1)||1;
+  car.airPitch=0;car.airRoll=0;
+  car.airPitchVel=clamp((rand()-.5)*1.5+impact*(isBike?.10:.065),-2.0,2.0);
+  car.airRollVel=clamp(-sideV*impact*(isBike?.16:.11)+(rand()-.5)*1.4,-2.2,2.2);
+  car.yVel=0;car.jumpCooldown=0;car.terrainVy=impact*.4;car.y+=.05;
+  car.hitLaunch=true;
  }
  if(impact>1.5){
   stepImpact=Math.max(stepImpact,impact);
@@ -5270,7 +5833,7 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  // full-body boundary test: all four fenders must stay on the safe side of sea walls, bridge parapets & map edges
  const blockedPose=(xx,zz)=>{
   if(blocked(xx,zz))return true;
-  for(const [pLat,pLon] of CAR_PTS)if(blocked(xx+fx*pLon+rx*pLat,zz+fz*pLon+rz*pLat))return true;
+  for(const [pLat,pLon] of bodyPts)if(blocked(xx+fx*pLon+rx*pLat,zz+fz*pLon+rz*pLat))return true;
   return false;
  };
  if(blockedPose(nx,nz)){
@@ -5303,7 +5866,16 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
    const targetYaw=clamp((dirX*rxx+dirZ*rzz)/2.2,-1.4,1.4);
    car.yawRate=mix(car.yawRate,targetYaw,clamp(.16+impact*.025,0,.5))*0.92;
    if(impact>.8)car.hitTimer=Math.max(car.hitTimer,.3);
-   if(impact>2.2){car.shake=Math.min(.9,car.shake+Math.min(.45,impact*.035));car.bounceVel-=Math.min(.8,impact*.03);}
+   if(impact>2.2){car.shake=Math.min(.9,car.shake+Math.min(.45,impact*.035));car.bounceVel-=Math.min(.8,impact*.035);}
+   if(impact>4.6&&!car.airborne){
+    car.airborne=true;car.airTime=0;car.airLaunchSpd=Math.hypot(car.vx,car.vz);
+    car.airVy=clamp(impact*.5,2.2,9.5);
+    const latN=nX*rx+nZ*rz;
+    car.airPitch=0;car.airRoll=0;
+    car.airPitchVel=clamp((rand()-.5)*1.4+impact*.055,-2.0,2.0);
+    car.airRollVel=clamp((latN>=0?-1:1)*(.7+impact*.09)+(rand()-.5)*1.2,-2.2,2.2);
+    car.yVel=0;car.jumpCooldown=0;car.terrainVy=impact*.4;car.y+=.05;
+   }
    if(impact>5.5&&typeof playImpactSound==='function')playImpactSound(Math.min(impact,9));
   }
   // slide along the tangent: project the step onto the barrier tangent, keep it only if the result is valid
@@ -5353,25 +5925,30 @@ function playBackfireSound(power=1,rpm=0){
  }catch(e){}
 }
 function spawnExhaust(mode){
+ const isBikeEx=vehicleMode==='bike';
  const fx=Math.sin(car.yaw),fz=Math.cos(car.yaw),rx=Math.cos(car.yaw),rz=-Math.sin(car.yaw);
- const tips=mode==='pop'?[-.53,.40,.53,-.40]:[rand()<.5?-.40:.40];
+ const tips=isBikeEx?[.30]:(mode==='pop'?[-.53,.40,.53,-.40]:[rand()<.5?-.40:.40]);
+ const backOff=isBikeEx?-1.0:-2.33,tipY=isBikeEx?.69:.365;
  for(const ex of tips){
-  const wx=car.x+fx*(-2.33)+rx*ex,wz=car.z+fz*(-2.33)+rz*ex,wy=car.y+car.bounce+.365;
+  const wx=car.x+fx*backOff+rx*ex,wz=car.z+fz*backOff+rz*ex,wy=car.y+car.bounce+tipY;
   if(mode==='pop'){
    for(let i=0;i<2;i++)spawnParticle(wx,wy,wz,car.vx*.5-fx*(4+rand()*3.5)+(rand()-.5)*.9,.25+rand()*.55,car.vz*.5-fz*(4+rand()*3.5)+(rand()-.5)*.9,.16+rand()*.14,.09+rand()*.12,1,.56+rand()*.2,.16+rand()*.1,-.15,2.8,.5,.95,{shape:4,rot:rand()*6.283,spin:(rand()-.5)*6});
   }else{
    spawnParticle(wx,wy,wz,car.vx*.35-fx*(1.2+rand()*1.2)+(rand()-.5)*.35,.45+rand()*.45,car.vz*.35-fz*(1.2+rand()*1.2)+(rand()-.5)*.35,.34+rand()*.22,.55+rand()*.35,.34,.35,.36,-.1,1.7,1.6,.16,{shape:0,fadeIn:6});
   }
  }
- if(mode==='pop')playBackfireSound();
+ if(mode==='pop'){if(isBikeEx)playBikePop(.5+Math.random()*.3,car.rpm);else playBackfireSound();}
 }
 function updateVehicle(dt,time){
+ const isBike=vehicleMode==='bike';
+ const V=isBike?BIKE_VEH:VEH;
  const thrRaw=(keys.has('KeyW')||keys.has('ArrowUp')||input.gas)?1:0;
  const brkRaw=(keys.has('KeyS')||keys.has('ArrowDown')||input.brake)?1:0;
  const driftKey=keys.has('Space')||input.drift;
+ car.landImpact=0;
  // progressive pedal map: quick sport throttle tip-in, faster brake bite, gentle release
- const thrRate=thrRaw>car.throttle?15:8.5;
- const brkRate=brkRaw>car.brake?20:10;
+ const thrRate=thrRaw>car.throttle?(isBike?24:15):(isBike?12:8.5);
+ const brkRate=brkRaw>car.brake?(isBike?26:20):(isBike?13:10);
  car.throttle+=(thrRaw-car.throttle)*Math.min(1,dt*thrRate);
  car.brake+=(brkRaw-car.brake)*Math.min(1,dt*brkRate);
  if(Math.abs(car.throttle-thrRaw)<.002)car.throttle=thrRaw;
@@ -5384,14 +5961,35 @@ function updateVehicle(dt,time){
  const spdSteer=Math.hypot(car.vx,car.vz);
  // GTA-style steering weight: lock comes in a touch slower at speed, and releasing the key lets
  // caster/kingpin self-centre the front wheels (faster when sliding so counter-steer snaps back cleanly).
- const speedWeight=1-.42*clamp(spdSteer/58,0,1);
- const steerRate=steerIn!==0?(fastSteer?16:8.4*speedWeight+2.5):(fastSteer?17:12.5);
+ const speedWeight=1-.42*clamp(spdSteer/(isBike?90:58),0,1);
+ const steerRate=steerIn!==0?(fastSteer?(isBike?20:16):(isBike?13*speedWeight+3.6:8.4*speedWeight+2.5)):(fastSteer?(isBike?21:17):(isBike?15:12.5));
  car.steer+=(steerIn-car.steer)*Math.min(1,dt*steerRate);
- if(steerIn===0&&!fastSteer&&spdSteer>2)car.steerAngle*=Math.exp(-dt*(.85+spdSteer*.032));
+ if(steerIn===0&&!fastSteer&&spdSteer>2)car.steerAngle*=Math.exp(-dt*((isBike?.7:.85)+spdSteer*.032));
+ // ---- aerial control: throttle/brake pitch the nose, steering rolls the body, drift + steer spins yaw ----
+ if(car.airborne){
+  // Modest, damped air authority: throttle pushes the nose down, brake pulls it up, steering banks the body.
+  // Rotation is clamped so long jumps and collision launches always stay recoverable for a safe touchdown.
+  const pitchCtrl=thrRaw-brkRaw;
+  const maxAirPitch=isBike?.58:.48,maxAirRoll=isBike?.56:.42;
+  car.airPitchVel=clamp(car.airPitchVel+(pitchCtrl*(isBike?2.6:2.1)-car.airPitchVel*2.4)*dt,-2.0,2.0);
+  car.airRollVel=clamp(car.airRollVel+(-steerIn*(isBike?3.6:3.0)-car.airRollVel*2.3)*dt,-2.2,2.2);
+  if(driftKey&&steerIn)car.yawRate=clamp(car.yawRate+steerIn*2.4*dt,-3.4,3.4);
+  car.airPitch+=car.airPitchVel*dt;
+  car.airRoll+=car.airRollVel*dt;
+  if(Math.abs(car.airPitch)>maxAirPitch){car.airPitch=clamp(car.airPitch,-maxAirPitch,maxAirPitch);car.airPitchVel*=.35;}
+  if(Math.abs(car.airRoll)>maxAirRoll){car.airRoll=clamp(car.airRoll,-maxAirRoll,maxAirRoll);car.airRollVel*=.35;}
+ }else{
+  const settle=Math.exp(-dt*11);
+  car.airPitch*=settle;car.airRoll*=settle;
+  car.airPitchVel*=Math.exp(-dt*14);car.airRollVel*=Math.exp(-dt*14);
+ }
  stepImpact=0;
  const substeps=Math.min(10,Math.max(1,Math.ceil(dt*180)));
  const h=dt/substeps;
- for(let s=0;s<substeps;s++)stepVehicle(h,thr,brk,driftKey,steerIn);
+ for(let s=0;s<substeps;s++){
+  if(car.airborne)stepAirborne(h,thr,brk,driftKey,steerIn);
+  else stepVehicle(h,thr,brk,driftKey,steerIn);
+ }
  if(stepImpact>7&&time-lastCrashToast>4500){lastCrashToast=time;showToast('انتبه للطريق!',1500);}
  // vertical placement & terrain attitude: sample all four tyre contact patches on the car's tilted terrain plane.
  // Sampling the actual contact patches (rather than fixed horizontal offsets) keeps every wheel planted on steep
@@ -5406,28 +6004,84 @@ function updateVehicle(dt,time){
  };
  const hFL=contactY(wheels[0]),hFR=contactY(wheels[1]),hRL=contactY(wheels[2]),hRR=contactY(wheels[3]);
  const avgH=(hFL+hFR+hRL+hRR)*.25;
- // sprung body heave: follow the average contact plane with terrain-velocity feed-forward so long climbs
- // do not leave the chassis lagging below the road, while crests, kerbs and landings still move it on its springs
+ // ---- vertical dynamics: terrain-following spring on the ground, true ballistic flight in the air ----
+ // While grounded the chassis follows the average contact plane with velocity feed-forward. When the road
+ // crests/ramps faster than gravity can hold the car down, or the driver triggers a jump, the vehicle leaves
+ // the ground and flies a ballistic arc with full pitch/roll rotation until the tyres touch down again.
  if(car.prevAvgH===undefined){car.prevAvgH=avgH;car.terrainVy=0;}
  const rawTerrainVy=dt>1e-5?clamp((avgH-car.prevAvgH)/dt,-24,24):0;
+ const prevRaw=car.rawTerrainVyPrev;
  car.prevAvgH=avgH;
- car.terrainVy+=(rawTerrainVy-car.terrainVy)*Math.min(1,dt*14);
- car.yVel+=((avgH-car.y)*230-(car.yVel-car.terrainVy)*30)*dt;
- car.y+=car.yVel*dt;
- if(car.y<avgH-.13){car.y=avgH-.13;if(car.yVel<0)car.yVel=0;}
- if(car.y>avgH+.13){car.y=avgH+.13;if(car.yVel>0)car.yVel=0;}
+ if(car.jumpCooldown>0)car.jumpCooldown=Math.max(0,car.jumpCooldown-dt);
+ if(!car.airborne){
+  const spdVert=Math.hypot(car.vx,car.vz);
+  let wantLaunch=false,launchVy=0;
+  if(prevRaw!==undefined&&dt>0&&car.jumpCooldown<=0){
+   const drop=prevRaw-rawTerrainVy;
+   if(spdVert>8&&prevRaw>1.0&&drop>Math.max(1.3,spdVert*.042)){wantLaunch=true;launchVy=prevRaw*.96+.35;}
+   else if(spdVert>16&&prevRaw>2.2&&rawTerrainVy<prevRaw*.35){wantLaunch=true;launchVy=prevRaw*.9+.3;}
+  }
+  if(jumpQueued&&car.jumpCooldown<=0){
+   wantLaunch=true;launchVy=Math.max(launchVy,(isBike?7.6:6.7)+clamp(prevRaw||0,0,2.4)*.35);
+  }
+  if(wantLaunch){
+   car.airborne=true;car.airTime=0;
+   car.airVy=clamp(launchVy+Math.max(0,car.yVel)*.35,1.5,15);
+   car.airLaunchSpd=spdVert;car.airPitch=0;car.airRoll=0;
+   car.airPitchVel=isBike?-1.15:-.52;car.airRollVel=0;
+   car.yVel=0;car.terrainVy=rawTerrainVy;car.jumpCooldown=0;
+  }
+ }
+ jumpQueued=false;
+ let landBurst=0;
+ if(car.airborne){
+  car.airTime+=dt;
+  car.airVy-=9.81*dt;
+  car.y+=car.airVy*dt;
+  if(car.y<=avgH&&car.airVy<=0){
+   const impact=clamp(-car.airVy,0,22);
+   car.y=avgH;car.airborne=false;car.jumpCooldown=.34;car.airVy=0;car.yVel=0;
+   car.terrainVy=rawTerrainVy;car.prevAvgH=avgH;
+   const wrap=Math.PI*2;
+   const ap=((car.airPitch+Math.PI)%wrap+wrap)%wrap-Math.PI;
+   const ar=((car.airRoll+Math.PI)%wrap+wrap)%wrap-Math.PI;
+   // fold the aerial attitude into the ground pitch/roll so landing hands over to terrain alignment smoothly
+   car.pitch=clamp(car.pitch+ap,-1.04,1.04);
+   car.roll=clamp(car.roll+ar,-.84,.84);
+   car.airPitch=0;car.airRoll=0;car.airPitchVel=0;car.airRollVel=0;
+   car.landImpact=impact;landBurst=impact;
+   car.bounceVel=clamp(car.bounceVel-impact*.14,-3.4,1.3);
+   car.shake=Math.min(1.2,car.shake+clamp(impact*.055,0,.55));
+   const scrub=clamp((impact-2)*.013,0,.30);
+   car.vx*=1-scrub;car.vz*=1-scrub;
+   if(isBike){car.leanVel+=(rand()-.5)*impact*.08;car.wheelieVel-=impact*.45;car.bikeSlide=Math.min(1,car.bikeSlide+impact*.05);}
+  }
+ }else{
+  car.terrainVy+=(rawTerrainVy-car.terrainVy)*Math.min(1,dt*14);
+  car.yVel+=((avgH-car.y)*230-(car.yVel-car.terrainVy)*30)*dt;
+  car.y+=car.yVel*dt;
+  if(car.y<avgH-.13){car.y=avgH-.13;if(car.yVel<0)car.yVel=0;}
+  if(car.y>avgH+.13){car.y=avgH+.13;if(car.yVel>0)car.yVel=0;}
+ }
+ car.rawTerrainVyPrev=rawTerrainVy;
  // terrain gradients along +forward / +right feed gravity, traction loss and the HUD next frame
  const cpC=Math.max(.45,cp0),crC=Math.max(.45,cr0);
  const rawSlopeF=((hFL+hFR)-(hRL+hRR))/(2*cpC*(WHEEL_FRONT_Z-WHEEL_REAR_Z));
  const rawSlopeR=((hFR+hRR)-(hFL+hRL))/(2*crC*(WHEEL_TRACK_HALF*2));
  const slopeBlend=Math.min(1,dt*16);
- car.slopeF+=(clamp(rawSlopeF,-1.25,1.25)-car.slopeF)*slopeBlend;
- car.slopeR+=(clamp(rawSlopeR,-1.25,1.25)-car.slopeR)*slopeBlend;
+ if(car.airborne){
+  car.slopeF+=(0-car.slopeF)*slopeBlend*.6;car.slopeR+=(0-car.slopeR)*slopeBlend*.6;
+ }else{
+  car.slopeF+=(clamp(rawSlopeF,-1.25,1.25)-car.slopeF)*slopeBlend;
+  car.slopeR+=(clamp(rawSlopeR,-1.25,1.25)-car.slopeR)*slopeBlend;
+ }
  // GTA-style hillside stance: the body tracks the actual slope plane, with enough range for LA's canyons
  const pitchT=clamp(-Math.atan2((hFL+hFR)*.5-(hRL+hRR)*.5,cpC*(WHEEL_FRONT_Z-WHEEL_REAR_Z)),-.90,.90);
  const rollT=clamp(Math.atan2((hFR+hRR)*.5-(hFL+hRL)*.5,crC*(WHEEL_TRACK_HALF*2)),-.70,.70);
- car.pitch+=(pitchT-car.pitch)*Math.min(1,dt*16);
- car.roll+=(rollT-car.roll)*Math.min(1,dt*16);
+ if(!car.airborne){
+  car.pitch+=(pitchT-car.pitch)*Math.min(1,dt*16);
+  car.roll+=(rollT-car.roll)*Math.min(1,dt*16);
+ }
  // spring-damper body motion: throttle squat, brake dive, cornering roll and surface bounce.
  // Kept tight and sports-car stiff so the body leans without the fenders ever dropping onto the tyres.
  const rollTarget=clamp(car.aLat*.0074,-.064,.064);
@@ -5438,20 +6092,56 @@ function updateVehicle(dt,time){
  const ginfo=surfaceGrip(surf,car.x,car.z);
  const pavedSurf=surf.onRoad&&!surf.dirt;
  const loose=car.offRoad||car.onDirt;
+ // ---- motorcycle balance model: hangs into corners like a real bike, wheelies under power,
+ // wobbles at walking pace and squirms on loose ground or when the rear starts to slide ----
+ if(isBike){
+  if(!car.airborne){
+   const muNow=ginfo.mu||1;
+   const latG=clamp((car.speedF||0)*(car.yawRate||0)/9.81,-1.4,1.4);
+   let leanTarget=Math.atan(latG*1.05);
+   leanTarget+=steerIn*(1-clamp(spd/10,0,1))*.085+steerIn*clamp(spd/65,0,1)*.04;
+   const maxLean=clamp(.63*(.70+.30*clamp(muNow,0,1.15)),.32,.66);
+   leanTarget=clamp(leanTarget,-maxLean,maxLean);
+   car.bikeSlide=clamp((Math.abs(car.slipR||0)-.085)*2.8+clamp(car.wheelSlip||0,0,1)*.25,0,1);
+   car.leanVel+=((leanTarget-car.lean)*(car.bikeSlide>.4?46:62)-car.leanVel*(car.bikeSlide>.4?8.5:10.5))*dt;
+   car.lean=clamp(car.lean+car.leanVel*dt,-.86,.86);
+   const wob=(1-clamp(spd/7,0,1))*Math.sin(time*9.4)*.032+car.bikeSlide*Math.sin(time*23.7)*.085+Math.abs(car.lean)*.016*Math.sin(time*17.1+1.2);
+   car.wheelieWobble+=(wob-car.wheelieWobble)*Math.min(1,dt*10);
+   let wheelieTarget=0;
+   if(thr>.45&&spd>1.5&&car.gear<=2&&car.gear>0)wheelieTarget=clamp((thr-.45)*(car.gear===1?.23:.10),0,.13);
+   const wheelieKey=driftKey&&thr>.35&&spd>2.5;
+   if(wheelieKey)wheelieTarget=Math.max(wheelieTarget,clamp(.50+.14*clamp(spd/60,0,1),.42,.62));
+   if(brk>.25)wheelieTarget=Math.min(wheelieTarget,-.06*clamp(spd/16,0,1));
+   wheelieTarget=clamp(wheelieTarget*(1-clamp(spd/105,0,1)*.72),-.10,.66);
+   const wk=wheelieKey?52:40,wc=wheelieKey?7.4:6.6;
+   car.wheelieVel+=((wheelieTarget-car.wheelie)*wk-car.wheelieVel*wc)*dt;
+   car.wheelie=clamp(car.wheelie+car.wheelieVel*dt,-.16,.72);
+  }else{
+   car.leanVel+=((-car.lean)*26-car.leanVel*8)*dt;car.lean=clamp(car.lean+car.leanVel*dt,-.86,.86);
+   car.wheelieVel+=((-car.wheelie*.3)*18-car.wheelieVel*6)*dt;car.wheelie=clamp(car.wheelie+car.wheelieVel*dt,-.16,.72);
+   car.wheelieWobble+=(0-car.wheelieWobble)*Math.min(1,dt*8);
+   car.bikeSlide=Math.max(0,car.bikeSlide-dt*2.5);
+  }
+ }else{
+  car.leanVel+=((-car.lean)*40-car.leanVel*11)*dt;car.lean=clamp(car.lean+car.leanVel*dt,-.86,.86);
+  car.wheelie*=Math.exp(-dt*12);car.wheelieVel*=Math.exp(-dt*12);car.wheelieWobble*=Math.exp(-dt*10);car.bikeSlide*=Math.exp(-dt*5);
+ }
  // engine / drivetrain vibration through the mounts: feeds body buzz and camera tremor
- const rpmNv=clamp((car.rpm||900)/7400,0,1),engThr=car.throttle||0;
+ const rpmNv=clamp((car.rpm||900)/(isBike?BIKE_VEH.redline:7400),0,1),engThr=car.throttle||0;
  const engShake=(.008+.024*rpmNv)*(.55+.45*engThr)+(car.shiftTimer>0?.02:0);
  // gear-change jolt through the driveline + mechanical shift clunk
  if(car.gear!==prevGearSm&&car.gear>0){
-  car.bounceVel-=clamp(Math.abs(car.rpm/7400-.55)*.16+.06,.06,.18);
-  car.shake=Math.max(car.shake,.10);
-  if(typeof playGearShiftSound==='function')playGearShiftSound(car.gear>prevGearSm);
-  pulseHaptic(12);
+  car.bounceVel-=clamp(Math.abs(car.rpm/(isBike?BIKE_VEH.redline:7400)-.55)*(isBike?.10:.16)+.06,.06,.18);
+  car.shake=Math.max(car.shake,isBike?.065:.10);
+  if(isBike){if(typeof playBikeShiftSound==='function')playBikeShiftSound(car.gear>prevGearSm);}
+  else if(typeof playGearShiftSound==='function')playGearShiftSound(car.gear>prevGearSm);
+  pulseHaptic(isBike?8:12);
  }
  // per-wheel suspension: the wheel carriers follow the terrain plane, then each corner adds independent
  // spring-damper travel over its own patch, distance-driven micro-relief chatter (so bumps sweep past with speed
  // instead of buzzing in place), bridge expansion joints, wheelspin/ABS judder and landing impulses.
- wheelRoot.rotation.set(car.pitch,0,car.roll);
+ const totalPitch=car.pitch+car.airPitch,totalRoll=car.roll+car.airRoll;
+ wheelRoot.rotation.set(totalPitch,0,totalRoll);
  const cp1=Math.cos(car.pitch),sp1=Math.sin(car.pitch),cr1=Math.cos(car.roll),sr1=Math.sin(car.roll);
  // row 1 of Rx(pitch)*Rz(roll): world-y contribution of local (x, y, z)
  const e1=cp1*sr1,e5=Math.max(.45,cp1*cr1),e9=-sp1;
@@ -5460,6 +6150,13 @@ function updateVehicle(dt,time){
  let rumbleTarget=0,impactStrength=0,maxJoint=0;
  for(let wi=0;wi<wheels.length;wi++){
   const w=wheels[wi],h=wheelH[wi];
+  if(car.airborne){
+   // wheels droop to full extension while flying
+   w.travelVel=(w.travelVel||0)+((-0.12-w.travel)*170-(w.travelVel||0)*24)*dt;
+   w.travel=clamp(w.travel+(w.travelVel||0)*dt,-.22,.15);
+   w.lastRel=undefined;w.contact=false;w.vib=w.travel;w.steer.position.y=w.restY+w.vib;
+   continue;
+  }
   // suspension travel measured along the car's local vertical keeps the tyre contact patch on the ground plane
   const planeOff=((h-car.y)-e1*w.localX-e9*w.localZ)/e5;
   const targetOff=clamp(planeOff,-.20,.14);
@@ -5521,6 +6218,19 @@ function updateVehicle(dt,time){
   car.bounceVel+=Math.sin(time*43+car.x*1.7+car.z*1.3)*hv*dt*4.8;
   car.shake=Math.max(car.shake,hv*.045+engShake);
  }
+ // touchdown burst: dust ring, chassis thump and haptic kick proportional to fall speed
+ if(landBurst>1.2){
+  const n=Math.min(18,Math.floor(3+landBurst*1.1));
+  for(let i=0;i<n;i++){
+   const a=rand()*Math.PI*2,r=.25+rand()*.9,sp=1.2+rand()*landBurst*.36;
+   spawnParticle(car.x+Math.cos(a)*r,avgH+.08,car.z+Math.sin(a)*r,Math.cos(a)*sp+car.vx*.1,.35+rand()*1.3,Math.sin(a)*sp+car.vz*.1,.55+rand()*.75,.5+rand()*.55,.64+rand()*.14,.58+rand()*.12,.46+rand()*.12,-.05,1.5,3.1,.34,{shape:0,fadeIn:6});
+  }
+  if(landBurst>3.2&&time-lastSuspensionThump>.08){
+   lastSuspensionThump=time;
+   if(typeof playSuspensionThump==='function')playSuspensionThump(clamp(landBurst*.13,.35,1.3),surf.type||'asphalt');
+  }
+  if(landBurst>6)pulseHaptic([20,30,26]);
+ }
  if(car.absActive&&spd>4){car.bounceVel+=Math.sin(time*54)*dt*2.4*clamp(spd/25,0,1);car.shake=Math.max(car.shake,.14);}
  if(car.absActive&&!absWasActive)pulseHaptic([8,22,8]);
  absWasActive=!!car.absActive;
@@ -5532,7 +6242,7 @@ function updateVehicle(dt,time){
  contactShadowMat.opacity=clamp(.82+car.bounce*2.2,.55,.98);
  // glowing brake discs when the brakes are worked hard
  if(brakeMat.emissive)brakeMat.emissiveIntensity=clamp(((car.brakeTemp||0)-.12)*2.8,0,2.3);
- contactShadowTilt.rotation.x=car.pitch;contactShadowTilt.rotation.z=car.roll;
+ contactShadowTilt.rotation.x=totalPitch;contactShadowTilt.rotation.z=totalRoll;
  // apply transforms — dynamic lean stays tight so the arches always clear the tyres
  carRoot.position.set(car.x,car.y,car.z);carRoot.rotation.y=car.yaw;
  // high-frequency sprung-body buzz from engine, road texture, wheelspin and ABS
@@ -5541,31 +6251,47 @@ function updateVehicle(dt,time){
  const vibY=(Math.sin(time*88.1+car.x*.7)*.62+Math.sin(time*131.7)*.38)*car.vibAmp*1.15;
  const vibX=(Math.sin(time*71.3)*.55+Math.sin(time*109.1+1.7)*.45)*car.vibAmp*.55;
  const vibZ=(Math.cos(time*66.9)*.5+Math.sin(time*97.3+.9)*.5)*car.vibAmp*.45;
+ const attClamp=car.airborne?20:2.6;
  tiltGroup.position.set(vibX,clamp(car.bounce*.65,-.03,.03)+vibY,vibZ);
- tiltGroup.rotation.x=clamp(car.pitch+car.pitchDyn+Math.sin(time*97.3)*car.vibAmp*.75,-.94,.94);
- tiltGroup.rotation.z=clamp(car.roll+car.rollDyn+Math.sin(time*83.9+1.2)*car.vibAmp*.65,-.74,.74);
+ tiltGroup.rotation.x=clamp(totalPitch+car.pitchDyn+Math.sin(time*97.3)*car.vibAmp*.75,-attClamp,attClamp);
+ tiltGroup.rotation.z=clamp(totalRoll+car.rollDyn+Math.sin(time*83.9+1.2)*car.vibAmp*.65,-attClamp,attClamp);
+ // motorcycle rig: lifts the nose around the rear contact patch, leans into bends and settles on touchdown
+ bikeRoot.visible=isBike;tiltGroup.visible=!isBike;wheelRoot.visible=!isBike;
+ if(isBike){
+  const wheelieLift=Math.max(0,car.wheelie)*.72;
+  bikeRoot.position.set(vibX*.55,wheelieLift+clamp(car.bounce*.6,-.03,.03)+vibY*.55,vibZ*.55);
+  bikeRoot.rotation.x=totalPitch-clamp(car.wheelie,-.16,.72)+car.pitchDyn*.55+Math.sin(time*97.3)*car.vibAmp*.7;
+  bikeRoot.rotation.z=totalRoll+car.rollDyn*.25;
+  bikeLean.rotation.z=-car.lean+car.wheelieWobble+car.rollDyn*.35;
+  const stVisual=car.steerAngle*(1.08+clamp(1-Math.hypot(car.vx,car.vz)/22,0,1)*.45);
+  for(const bw of bikeWheels){
+   bw.spin.rotation.x=bw.front?car.wheelSpin:car.wheelSpinR;
+   if(bw.steer)bw.steer.rotation.y=(bw.front?stVisual:0);
+  }
+ }
  // brake / handbrake lamps brighten with pressure (ABS adds a faint shimmer)
  tailMat.emissiveIntensity=1.35+((car.brake||car.handbrake)?1.75:0)+(car.absActive?.3*Math.abs(Math.sin(time*44)):0);
  // wheels: front roll with road speed, rear roll with drivetrain/wheelspin
- car.wheelSpin+=(car.speedF/VEH.wheelRadius)*dt;
+ car.wheelSpin+=(car.speedF/V.wheelRadius)*dt;
  // locked rear wheels under handbrake stop spinning; wheelspin shows up as extra rear wheel speed
  const rearWheelV=car.handbrake?0:car.speedF*(1+car.wheelSlip*(car.gear===-1?-1:1)*1.35)-car.speedR*.15;
- car.wheelSpinR+=(rearWheelV/VEH.wheelRadius)*dt;
- for(const w of wheels){w.spin.rotation.x=w.front?car.wheelSpin:car.wheelSpinR;if(w.front)w.steer.rotation.y=car.steerAngle*VEH.steerVisualScale;}
+ car.wheelSpinR+=(rearWheelV/V.wheelRadius)*dt;
+ for(const w of wheels){w.spin.rotation.x=w.front?car.wheelSpin:car.wheelSpinR;if(w.front)w.steer.rotation.y=car.steerAngle*V.steerVisualScale;}
  // ===== VFX emission =====
  const paved=surf.onRoad&&!surf.dirt;
  // sporty lock-up / tyre smoke: drifts and handbrake slides, hard launches with wheelspin and ABS stops
- const drifting=paved&&spd>1.2&&((Math.abs(car.slipR)>.16&&spd>4)||((car.wheelSlip||0)>.24)||((car.longSlip||0)>.24)||(driftKey&&spd>7&&Math.abs(car.steerAngle)>.08));
+ const drifting=paved&&spd>1.2&&((Math.abs(car.slipR)>.16&&spd>4)||((car.wheelSlip||0)>.24)||((car.longSlip||0)>.24)||(driftKey&&!isBike&&spd>7&&Math.abs(car.steerAngle)>.08)||(isBike&&car.handbrake&&spd>6));
  if(drifting){
   smokeAcc+=dt*(26+spd*.55+(car.wheelSlip||0)*38+(car.longSlip||0)*30);
   let guard=0;
   while(smokeAcc>=1&&guard++<8){
    smokeAcc-=1;
    const side=rand()<.5?-1:1;
-   const frontLock=(car.brakeHard||car.absActive)&&(car.longSlip||0)>.24&&rand()<.5;
+   const frontLock=!isBike&&(car.brakeHard||car.absActive)&&(car.longSlip||0)>.24&&rand()<.5;
    const zSign=frontLock?1:-1;
-   const wx=car.x+fx*1.34*zSign+rx*side*.86+(rand()-.5)*.32,wz=car.z+fz*1.34*zSign+rz*side*.86+(rand()-.5)*.32;
-   const wy=frontLock?(side<0?hFL:hFR):(side<0?hRL:hRR);
+   const trackX=isBike?0:side*.86,axleOff=isBike?.72:1.34;
+   const wx=car.x+fx*axleOff*zSign+rx*trackX+(rand()-.5)*.32,wz=car.z+fz*axleOff*zSign+rz*trackX+(rand()-.5)*.32;
+   const wy=frontLock?(side<0?hFL:hFR):(isBike?avgH+.06:(side<0?hRL:hRR));
    const g=rand();
    const warm=.80+g*.11,cool=.81+g*.12;
    // dense tyre smoke billowing up and trailing behind the car
@@ -5573,7 +6299,7 @@ function updateVehicle(dt,time){
    // shredded rubber granules sprayed off the sliding tyres (visible behind the smoke)
    if(rand()<.62)spawnParticle(wx,wy+.1,wz,car.vx*.25-fx*(2+rand()*3.5)+(rand()-.5)*2.4,.9+rand()*2.2,car.vz*.25-fz*(2+rand()*3.5)+(rand()-.5)*2.4,.08+rand()*.09,.55+rand()*.5,.10,.10,.11,11,.35,0,.95,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*13,bounce:.32,floor:surf.y});
   }
-  if((car.driftAmount>.55||driftKey)&&spd>13&&time-lastDriftToast>9000){lastDriftToast=time;showToast('انجراف مثالي!',1500);pulseHaptic([16,30,24]);}
+  if((car.driftAmount>.55||(driftKey&&!isBike))&&spd>13&&time-lastDriftToast>9000){lastDriftToast=time;showToast('انجراف مثالي!',1500);pulseHaptic([16,30,24]);}
  }else smokeAcc=0;
  const dustKind=ginfo.dust||'mud',sliding=Math.abs(car.slipR||0)>.16;
  if((car.offRoad||car.onDirt)&&spd>3.0){
@@ -5581,9 +6307,10 @@ function updateVehicle(dt,time){
   let guard=0;
   while(dustAcc>=1&&guard++<3){
    dustAcc-=1;
-   const side=rand()<.5?-1:1;
-   const wx=car.x-fx*1.3+rx*side*.86+(rand()-.5)*.5,wz=car.z-fz*1.3+rz*side*.86+(rand()-.5)*.5;
-   const wy=side<0?hRL:hRR;
+   const side=isBike?0:(rand()<.5?-1:1);
+   const backOff=isBike?.72:1.3;
+   const wx=car.x-fx*backOff+rx*side*.86+(rand()-.5)*.5,wz=car.z-fz*backOff+rz*side*.86+(rand()-.5)*.5;
+   const wy=isBike?avgH+.06:(side<0?hRL:hRR);
    const base=dustKind==='sand'?[.86,.78,.6]:dustKind==='grass'?[.7,.66,.47]:dustKind==='water'?[.74,.88,.96]:[.62,.48,.34];
    const jitter=()=>(rand()-.5)*.08;
    const kick=clamp(spd/34,.25,1);
@@ -5614,9 +6341,10 @@ function updateVehicle(dt,time){
   if(trackDist>.44){
    trackDist=0;
    const dirX=car.vx/spd,dirZ=car.vz/spd,my=surf.y+.035;
-   for(const side of [-1,1]){
-    const wx=car.x-fx*1.34+rx*side*.86,wz=car.z-fz*1.34+rz*side*.86;
-    addTrackQuad(wx,my,wz,dirX,dirZ,.78,.15);
+   const backOff=isBike?.72:1.34,halfW=isBike?.085:.15;
+   for(const side of isBike?[0]:[-1,1]){
+    const wx=car.x-fx*backOff+rx*side*.86,wz=car.z-fz*backOff+rz*side*.86;
+    addTrackQuad(wx,my,wz,dirX,dirZ,.78,halfW);
    }
   }
  }else trackDist=0;
@@ -5628,11 +6356,12 @@ function updateVehicle(dt,time){
    skidDist=0;
    const dirX=car.vx/spd,dirZ=car.vz/spd;
    const my=surfaceInfo(car.x,car.z,car.y).y+.04;
-   const frontMark=(car.brakeHard||car.absActive||(car.longSlip||0)>.30)&&spd>6;
-   for(const side of [-1,1]){
+   const frontMark=!isBike&&(car.brakeHard||car.absActive||(car.longSlip||0)>.30)&&spd>6;
+   const backOff=isBike?.72:1.34;
+   for(const side of isBike?[0]:[-1,1]){
     const sx=side*.86,wi=side<0?0:1;
-    const wx=car.x-fx*1.34+rx*sx,wz=car.z-fz*1.34+rz*sx;
-    addSkidContact(wi,wx,wz,dirX,dirZ,segLen,my,.15);
+    const wx=car.x-fx*backOff+rx*sx,wz=car.z-fz*backOff+rz*sx;
+    addSkidContact(wi,wx,wz,dirX,dirZ,segLen,my,isBike?.11:.15);
     // locked front tyres under hard braking / ABS leave their own twin tracks
     if(frontMark){
      const fwx=car.x+fx*1.34+rx*sx,fwz=car.z+fz*1.34+rz*sx;
@@ -5644,8 +6373,8 @@ function updateVehicle(dt,time){
  }else{skidDist=0;skidPrev[0]=skidPrev[1]=skidPrev[2]=skidPrev[3]=null;}
  // exhaust puffs under load and a brief flame/crackle on an aggressive upshift or lift-off
  const wasGear=prevGearSm,wasThr=prevThrSm;
- const upshiftPop=car.gear>wasGear&&aspeed>8&&car.rpm>5400&&thr>.5;
- const liftPop=wasThr>.7&&thr<.2&&car.rpm>4500&&aspeed>9;
+ const upshiftPop=car.gear>wasGear&&aspeed>8&&car.rpm>(isBike?10800:5400)&&thr>.5;
+ const liftPop=wasThr>.7&&thr<.2&&car.rpm>(isBike?7600:4500)&&aspeed>9;
  if((upshiftPop||liftPop)&&time-popCooldown>1.15){popCooldown=time;spawnExhaust('pop');}
  else if(thr>.35&&spd<10&&!paved){exhaustAcc+=dt*5;if(exhaustAcc>=1){exhaustAcc=0;spawnExhaust('puff');}}
  else exhaustAcc=0;
@@ -5689,7 +6418,7 @@ function updateHUD(){
  if(kmh!==lastKmh){
   lastKmh=kmh;
   if(speedEl)speedEl.textContent=String(kmh).padStart(3,'0');
-  if(speedBarEl)speedBarEl.style.width=clamp(kmh/260*100,0,100).toFixed(1)+'%';
+  if(speedBarEl)speedBarEl.style.width=clamp(kmh/(vehicleMode==='bike'?310:260)*100,0,100).toFixed(1)+'%';
  }
  const gear=car.gear===-1?'R':String(car.gear);
  if(gear!==lastGear&&gearEl){lastGear=gear;gearEl.textContent=gear;}
@@ -5705,16 +6434,19 @@ function updateHUD(){
  }
  let state='جاهز للانطلاق';
  if(paused)state='متوقف مؤقتاً';
+ else if(car.airborne)state='في الهواء';
+ else if(vehicleMode==='bike'&&car.wheelie>.22)state='رفع المقدمة';
  else if(!keys.has('KeyA')&&!keys.has('KeyD')&&!input.left&&!input.right&&spd<.4&&!car.throttle&&!car.brake)state='جاهز للانطلاق';
  else if(car.speedF<-0.6)state='رجوع للخلف';
- else if((car.driftAmount>.42||((keys.has('Space')||input.drift)&&spd>8))&&spd>6)state='انجراف';
+ else if(vehicleMode==='bike'&&car.bikeSlide>.42&&spd>5)state='انزلاق';
+ else if((car.driftAmount>.42||((keys.has('Space')||input.drift)&&vehicleMode!=='bike'&&spd>8))&&spd>6)state='انجراف';
  else if(car.absActive)state='ABS يعمل';
  else if(car.brake&&car.speedF>1)state='فرملة';
  else if(car.tcsActive&&car.throttle)state='تحكم بالجر';
  else if(surfNow&&surfNow.dirt&&spd>3)state='طريق ترابي';
  else if(surfNow&&surfNow.water&&spd>1)state='ماء ضحل';
  else if(surfNow&&!surfNow.onRoad&&!surfNow.slab&&spd>3)state='خارج الطريق';
- else if(car.throttle&&kmh>=245)state='سرعة قصوى';
+ else if(car.throttle&&kmh>=(vehicleMode==='bike'?292:245))state='سرعة قصوى';
  else if(car.throttle)state='تسارع';
  else state='انسياب';
  if(state!==lastState&&driveStateEl){lastState=state;driveStateEl.textContent=state;}
@@ -6029,6 +6761,7 @@ if(fxPauseBtnEl)fxPauseBtnEl.addEventListener('click',()=>{unlockAudio();setFXEn
 applyMapAtmosphere('island');
 syncNightBtn();
 showToast('استمتع بالطريق، لا يوجد أحد غيرك هنا.',3600);
-window.__game={scene,camera,renderer,postFX,car,cam,carReflection,snapCamera,resetCameraView,carRoot,wheels,wheelRoot,tiltGroup,contactShadowTilt,colliders,ROAD_SAMPLES,palmSpots,treeSpots,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA}),setFXEnabled,isFXEnabled:()=>fxEnabled,setNight,toggleNight,getNight:()=>nightApplied,getNightTarget:()=>nightTarget};
+syncVehicleUI();
+window.__game={scene,camera,renderer,postFX,car,cam,carReflection,snapCamera,resetCameraView,carRoot,wheels,wheelRoot,tiltGroup,contactShadowTilt,bikeRoot,bikeLean,bikeWheels,colliders,ROAD_SAMPLES,palmSpots,treeSpots,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,BIKE_VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA}),setFXEnabled,isFXEnabled:()=>fxEnabled,setNight,toggleNight,getNight:()=>nightApplied,getNightTarget:()=>nightTarget,toggleVehicle,getVehicleMode:()=>vehicleMode,queueJump:()=>{jumpQueued=true;},getJumpQueued:()=>jumpQueued};
 animate();
 if(new URLSearchParams(location.search).get('map')==='la')setTimeout(()=>switchMap('la'),120);
