@@ -249,8 +249,8 @@ void main(){
   vec2 centered=uv-0.5;
   float aspect=uResolution.x/uResolution.y;
   float r2=dot(centered,centered);
-  // subtle lens chromatic aberration, strongest toward the corners
-  vec2 caOff=centered*r2*uChroma;
+  // lens chromatic aberration, strongest toward the corners and opening up with speed
+  vec2 caOff=centered*r2*(uChroma+uSpeedBlur*0.0065);
   vec3 sharp=sampleSceneCA(uv,caOff);
 
   // ---- subtle far-field lens feathering: only the extreme horizon softens, the city & hills stay crisp ----
@@ -287,16 +287,17 @@ void main(){
 
   // ---- radial speed blur toward frame edges while driving fast ----
   if(uSpeedBlur>0.002){
-    float edge=smoothstep(0.16,0.82,length(centered*vec2(aspect,1.0))*1.32);
+    float edge=smoothstep(0.14,0.80,length(centered*vec2(aspect,1.0))*1.32);
     vec2 dir=centered/vec2(uResolution.x/uResolution.y,1.0);
-    vec2 streak=vec2(dir.x,dir.y)*edge*uSpeedBlur*13.0/uResolution.y;
+    vec2 streak=vec2(dir.x,dir.y)*edge*uSpeedBlur*17.0/uResolution.y;
     vec3 acc=col;float ws=1.0;
-    for(int i=1;i<=4;i++){
-      float t=float(i)/4.0;
-      acc+=texture2D(tScene,uv+streak*t).rgb*0.72;ws+=0.72;
-      acc+=texture2D(tScene,uv-streak*t*0.72).rgb*0.5;ws+=0.5;
+    for(int i=1;i<=SPEED_TAPS;i++){
+      float t=float(i)/float(SPEED_TAPS);
+      float w=1.0-0.45*t;
+      acc+=texture2D(tScene,uv+streak*t).rgb*w;ws+=w;
+      acc+=texture2D(tScene,uv-streak*t*0.78).rgb*w;ws+=w;
     }
-    col=mix(col,acc/ws,clamp(edge*uSpeedBlur*0.92,0.0,1.0));
+    col=mix(col,acc/ws,clamp(edge*uSpeedBlur*1.05,0.0,1.0));
   }
 
   // ---- bloom / halation: tight emissive core + medium glow + wide cinematic atmosphere ----
@@ -333,10 +334,11 @@ void main(){
   c=clamp(c,0.0,1.0);
   // gentle S-curve for punch without crushing
   c=mix(c,c*c*(3.0-2.0*c),0.10);
-  // vignette (elliptical, soft)
+  // vignette (elliptical, soft) with an extra speed-tunnel darkening at the edges
   vec2 vuv=centered;vuv.x*=mix(aspect,1.0,0.25);
   float vr=smoothstep(0.34,0.86,length(vuv));
   c*=1.0-uVignette*vr*vr;
+  c*=1.0-uSpeedBlur*vr*0.34;
   // fine animated film grain, mostly in shadows/mids
   float gr=hash21(uv*uResolution+fract(uTime)*vec2(37.7,19.3))-0.5;
   c+=gr*uGrain*(1.0-0.55*l2);
@@ -398,7 +400,7 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
   });
   const compositeMat = new THREE.ShaderMaterial({
     ...baseMatOpts, vertexShader: VERT, fragmentShader: COMPOSITE_FRAG,
-    defines: { TAPS: isMobile ? 6 : 12, SSR_STEPS: isMobile ? 0 : 12, BLOOM_LEVELS: bloomMipCount },
+    defines: { TAPS: isMobile ? 6 : 12, SSR_STEPS: isMobile ? 0 : 12, BLOOM_LEVELS: bloomMipCount, SPEED_TAPS: isMobile ? 3 : 5 },
     uniforms: {
       tScene: { value: null }, tDepth: { value: null },
       tBloom0: { value: null }, tBloom1: { value: null }, tBloom2: { value: null }, tBloom3: { value: null },
@@ -588,7 +590,8 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     u.uNear.value = camera.near;
     u.uFar.value = camera.far;
     if (state.focus !== undefined) u.uFocus.value = state.focus;
-    u.uSpeedBlur.value = state.speed01 !== undefined ? state.speed01 * state.speed01 : 0;
+    const s01 = state.speed01 !== undefined ? Math.min(1, Math.max(0, state.speed01)) : 0;
+    u.uSpeedBlur.value = s01 * s01;
     u.uTime.value = state.time || 0;
     // 4) composite into an LDR target, then 5) FXAA to the screen
     drawQuad(compositeMat, ldrRT);
