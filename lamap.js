@@ -1918,7 +1918,7 @@ export function buildLosAngelesWorld(ctx){
   const list=gradeGrid.get((cx+64)*512+(cz+64));
   if(!list)return b;
    const reachPad=LA_GRADE_CORE_PAD+LA_GRADE_FEATHER;
-  let bestDist=Infinity,bestY=0,bestW=0;
+  let bestRank=Infinity,bestDist=Infinity,bestY=0,bestW=0;
   for(let k=0;k<list.length;k++){
    const e=list[k],road=ROADS[e>>16],i=e&65535;
    const S=road.S,A=S[i],B=S[i+1];
@@ -1927,8 +1927,9 @@ export function buildLosAngelesWorld(ctx){
    const px=A.x+dx*t,pz=A.z+dz*t,ddx=x-px,ddz=z-pz,d2=ddx*ddx+ddz*ddz;
    const bw=A.bridgeW+(B.bridgeW-A.bridgeW)*t;
    const bf=1-smoothstep(.55,.95,bw);
-   // Own the point from the nearest centreline, matching roadQuery's pick, so an adjacent wider road's
-   // shoulder never benches this road's carriageway under a different height.
+   // Own the point from the nearest carriageway edge rather than raw centreline distance: a point on
+   // a wide freeway's lane must not be benched to a narrower ramp whose nearest centreline segment
+   // sits a fraction of a metre closer just outside its own pavement.
    const d=Math.sqrt(d2),edge=d-road.hw;
    if(edge>=reachPad)continue;
    const y=A.y+(B.y-A.y)*t;
@@ -1942,7 +1943,8 @@ export function buildLosAngelesWorld(ctx){
    }else{
     w=coreW*bf;
    }
-   if(d<bestDist){bestDist=d;bestY=y;bestW=w;}
+   const rank=Math.max(0,edge);
+   if(rank<bestRank-1e-6||(Math.abs(rank-bestRank)<=1e-6&&d<bestDist)){bestRank=rank;bestDist=d;bestY=y;bestW=w;}
   }
   if(bestDist===Infinity)return b;
   const target=bestY-LA_ROAD_SINK;
@@ -1986,10 +1988,10 @@ export function buildLosAngelesWorld(ctx){
    if(refY!==undefined){
     const ym=A.y+(B.y-A.y)*t,dy=Math.abs(ym-refY);
     if(d2>maxD*maxD)continue;
-    // Vertical layer first, then horizontal closeness inside that layer. Grouping in 1 m bands keeps
-    // multi-level interchanges consistent even at the outer edge of a wide bridge deck above another
-    // road, and avoids snapping a vehicle driving underneath up onto the overpass (or vice versa).
-    score=Math.floor(dy)*100000+d2;
+    // Vertical layer first, then horizontal closeness, weighted continuously: a 1 m band threshold
+    // could flip layers when two surfaces sit right around a band edge, while an unbounded vertical
+    // weight still keeps wide bridge decks above the road underneath them.
+    score=dy*250+d2;
    }else if(d2>maxD*maxD)continue;
    if(score<bestScore){
     bestScore=score;bestD=Math.sqrt(d2);
@@ -2098,23 +2100,23 @@ export function buildLosAngelesWorld(ctx){
   return {y:gh,onRoad:false,q,ground:gh,natural:'dirt'};
  }
  function surfaceGrip(surf,x,z){
-  if(surf.dirt)return {mu:.60,roll:3.0,bump:.013,soft:4.2,type:'dirt',label:'طريق ترابي',dust:'dirt',track:1};
+  if(surf.dirt)return {mu:.66,roll:3.0,bump:.013,soft:4.2,type:'dirt',label:'طريق ترابي',dust:'dirt',track:1};
   if(surf.onRoad){
    const q=surf.q;
-   if(q.cls==='pier')return {mu:.97,roll:1.06,bump:.0018,soft:0,type:'wood',label:'خشب الرصيف',track:0};
-   if(q.bridgeW>.05)return {mu:1.04,roll:1.0,bump:.0008,soft:0,type:'bridge',label:'جسر',track:0};
-   if(q.cls==='street')return {mu:1.05,roll:1.02,bump:.0008,soft:0,type:'city',label:'شارع المدينة',track:0};
-   return {mu:1.07,roll:1.0,bump:.0005,soft:0,type:'asphalt',label:'أسفلت',track:0};
+   if(q.cls==='pier')return {mu:1.02,roll:1.06,bump:.0018,soft:0,type:'wood',label:'خشب الرصيف',track:0};
+   if(q.bridgeW>.05)return {mu:1.10,roll:1.0,bump:.0008,soft:0,type:'bridge',label:'جسر',track:0};
+   if(q.cls==='street')return {mu:1.11,roll:1.02,bump:.0008,soft:0,type:'city',label:'شارع المدينة',track:0};
+   return {mu:1.12,roll:1.0,bump:.0005,soft:0,type:'asphalt',label:'أسفلت',track:0};
   }
   if(surf.slab){
-   if(surf.slabType==='pier')return {mu:.97,roll:1.06,bump:.0018,soft:0,type:'wood',label:'خشب الرصيف',track:0};
-   return {mu:surf.slabType==='airport'?.99:.96,roll:1.12,bump:.0008,soft:0,type:'slab',label:surf.walk?'رصيف':'أرضية مرصوفة',track:0};
+   if(surf.slabType==='pier')return {mu:1.02,roll:1.06,bump:.0018,soft:0,type:'wood',label:'خشب الرصيف',track:0};
+   return {mu:surf.slabType==='airport'?1.03:1.00,roll:1.12,bump:.0008,soft:0,type:'slab',label:surf.walk?'رصيف':'أرضية مرصوفة',track:0};
   }
   const nat=surf.natural||'dirt';
   if(nat==='water')return {mu:.22,roll:16.0,bump:.021,soft:18.0,type:'water',label:'ماء',dust:'water',track:0};
-  if(nat==='sand')return {mu:.50,roll:5.2,bump:.017,soft:11.5,type:'sand',label:'رمل',dust:'sand',track:1};
-  if(nat==='grass')return {mu:.66,roll:3.0,bump:.01,soft:3.6,type:'grass',label:'عشب',dust:'grass',track:1};
-  return {mu:.62,roll:3.1,bump:.012,soft:4.0,type:'dirt',label:'تراب',dust:'dirt',track:1};
+  if(nat==='sand')return {mu:.53,roll:5.2,bump:.017,soft:11.5,type:'sand',label:'رمل',dust:'sand',track:1};
+  if(nat==='grass')return {mu:.70,roll:3.0,bump:.01,soft:3.6,type:'grass',label:'عشب',dust:'grass',track:1};
+  return {mu:.66,roll:3.1,bump:.012,soft:4.0,type:'dirt',label:'تراب',dust:'dirt',track:1};
  }
  function zoneAt(x,z,y,surf){
   if(surf&&surf.q&&surf.q.road&&surf.q.cls==='freeway'&&surf.q.dist<surf.q.width/2+.6){

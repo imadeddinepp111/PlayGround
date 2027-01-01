@@ -527,15 +527,25 @@ const groundRoughTex=roughTexFromFn(isMobile?128:256,isMobile?128:256,(x,y,w,h)=
 });
 
 // Procedural tiling water normals used by both the ocean Water and the flowing river shader.
+// Built from isotropic tileable noise octaves instead of a handful of fixed sinusoids: the old
+// directional wave train reflected as obvious parallel stripes across the bay at grazing angles,
+// while this organic spectrum keeps highlights broken into soft irregular sparkles from every shore.
 function makeWaterNormalTexture(){
  const S=256,h=new Float32Array(S*S);
- const waves=[[5,2,.55,.3],[4,-7,.45,1.7],[9,3,.36,4.1],[-7,11,.30,2.2],[15,4,.22,5.3],[11,-13,.18,.9],[21,17,.12,3.7],[-19,23,.10,1.2]];
- for(let y=0;y<S;y++)for(let x=0;x<S;x++){let v=0;for(const [kx,ky,a,ph] of waves)v+=a*Math.sin(2*Math.PI*(kx*x+ky*y)/S+ph);h[y*S+x]=v;}
+ for(let y=0;y<S;y++)for(let x=0;x<S;x++){
+  const u=x/S,v=y/S;
+  // swell + chop + fine ripples, each octave rotated so no single wave direction dominates
+  const swell=tileFbm(u,v,4,211,4)-.5;
+  const chop=tileFbm(u,v,9,337,3)-.5;
+  const cross=tileFbm(v,u,7,419,3)-.5;
+  const fine=tileNoise(u,v,34,571)-.5;
+  h[y*S+x]=swell*1.0+chop*.62+cross*.42+fine*.18;
+ }
  return canvasTex(S,S,(ctx)=>{
   const img=ctx.createImageData(S,S);
   for(let y=0;y<S;y++)for(let x=0;x<S;x++){
    const hl=h[y*S+(x+S-1)%S],hr=h[y*S+(x+1)%S],hd=h[((y+S-1)%S)*S+x],hu=h[((y+1)%S)*S+x];
-   let nx=(hl-hr)*2.2,ny=(hd-hu)*2.2,nz=1;const l=Math.hypot(nx,ny,nz);nx/=l;ny/=l;nz/=l;
+   let nx=(hl-hr)*34,ny=(hd-hu)*34,nz=1;const l=Math.hypot(nx,ny,nz);nx/=l;ny/=l;nz/=l;
    const i=(y*S+x)*4;img.data[i]=(nx*.5+.5)*255;img.data[i+1]=(ny*.5+.5)*255;img.data[i+2]=(nz*.5+.5)*255;img.data[i+3]=255;
   }
   ctx.putImageData(img,0,0);
@@ -559,6 +569,33 @@ const groundDetailTex=makeGroundDetailTexture();groundDetailTex.repeat.set(240,2
 groundNormalTex.repeat.set(240,206);groundRoughTex.repeat.set(240,206);
 const terrainMat=new THREE.MeshStandardMaterial({color:0xffffff,map:groundDetailTex,normalMap:groundNormalTex,normalScale:new THREE.Vector2(.9,.9),roughnessMap:groundRoughTex,roughness:1,metalness:0,vertexColors:true});
 terrainMat.envMapIntensity=.3;
+// World-space terrain shading: blends the repeating ground tile with a rotated second octave, layers
+// broad sun-bleached / lush patches on top of the per-vertex biome colours, and fades the tile out
+// with distance so hillsides and meadows never show a checkerboard grid from the road or the air.
+terrainMat.onBeforeCompile=sh=>{
+ sh.vertexShader='varying vec3 vTerrainW;\n'+sh.vertexShader.replace('#include <begin_vertex>','#include <begin_vertex>\n vTerrainW=(modelMatrix*vec4(transformed,1.0)).xyz;');
+ sh.fragmentShader=`varying vec3 vTerrainW;
+ float tgHash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+ float tgNoise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
+  return mix(mix(tgHash(i),tgHash(i+vec2(1.0,0.0)),f.x),mix(tgHash(i+vec2(0.0,1.0)),tgHash(i+vec2(1.0,1.0)),f.x),f.y);}
+`+sh.fragmentShader.replace('#include <map_fragment>',`
+ #ifdef USE_MAP
+  vec4 tgMapA=texture2D(map,vMapUv);
+  vec2 tgUvB=vec2(vMapUv.x*0.214+vMapUv.y*0.183,-vMapUv.x*0.183+vMapUv.y*0.214)+vec2(0.37,0.61);
+  vec4 tgMapB=texture2D(map,tgUvB);
+  vec3 tgTex=mix(tgMapA.rgb,tgMapB.rgb,0.42)*1.16;
+  float tgMacro=tgNoise(vTerrainW.xz*0.021+vec2(3.1,7.7))*0.62+tgNoise(vTerrainW.xz*0.063+vec2(19.3,2.4))*0.38;
+  float tgPatch=tgNoise(vTerrainW.xz*0.155+vec2(8.3,1.9));
+  vec3 tgTint=mix(vec3(0.84,0.93,0.80),vec3(1.10,1.02,0.84),smoothstep(0.30,0.70,tgMacro));
+  tgTint=mix(tgTint,vec3(0.92,1.03,0.84),smoothstep(0.54,0.90,tgPatch)*0.34);
+  float tgDist=length(vTerrainW-cameraPosition);
+  float tgLod=smoothstep(55.0,430.0,tgDist);
+  tgTex=mix(tgTex,vec3(1.05,1.03,0.97),tgLod*0.84);
+  diffuseColor.rgb*=tgTex*mix(tgTint,vec3(1.0),tgLod*0.55);
+ #endif
+`);
+};
+terrainMat.customProgramCacheKey=()=>'terrain-macro-v1';
 const islandRoot=new THREE.Group();islandRoot.name='island-world';scene.add(islandRoot);
 
 // ===== Ocean =====
@@ -2905,6 +2942,46 @@ for(const s of CITY.ew){
  }
 }
 
+// Flowering roadside shrubs & verge boulders: low undergrowth frames the carriageway, breaks up
+// the bare grass strip and adds near-field parallax when driving past. Shrubs share canopy
+// geometry and bake into the static batches, so the whole belt costs only a few draw calls.
+{
+ let placedShrubs=0,placedStones=0;
+ for(let k=2;k<ROAD_N&&placedShrubs<74;k+=3){
+  const s=ROAD_SAMPLES[k];
+  if(s.core||s.bridgeW>.05)continue;
+  for(const side of [-1,1]){
+   if(placedShrubs>=74)break;
+   if(rand()<.26)continue;
+   const lat=side*(roadWidth/2+4.7+rand()*4.4);
+   const x=s.x+s.sx*lat+(rand()-.5)*2.6,z=s.z+s.sz*lat+(rand()-.5)*2.6;
+   if(x>DT.x0-4&&x<DT.x1+1&&z>DT.z0-5&&z<DT.z1+5)continue;
+   if(roadDist(x,z)<roadWidth/2+3.9)continue;
+   const h=groundHeight(x,z);
+   if(h<seaLevel+1.4||h>12.5||beachAmount(x,z,h)>.32)continue;
+   const ri=riverInfo(x,z);if(ri.d<ri.half+ri.bank*.72)continue;
+   if(isOccupied(x,z,1.0))continue;
+   if(treeSpots.some(t=>Math.hypot(x-t.x,z-t.z)<t.r+.55))continue;
+   addBush(x,z,.62+rand()*.52);
+   treeSpots.push({x,z,r:.42});placedShrubs++;
+  }
+ }
+ for(let k=1;k<ROAD_N&&placedStones<46;k+=5){
+  const s=ROAD_SAMPLES[k];
+  if(s.core||s.bridgeW>.05)continue;
+  const side=rand()<.5?-1:1,lat=side*(roadWidth/2+3.7+rand()*4.8);
+  const x=s.x+s.sx*lat+(rand()-.5)*2.2,z=s.z+s.sz*lat+(rand()-.5)*2.2;
+  if(x>DT.x0-4&&x<DT.x1+1&&z>DT.z0-5&&z<DT.z1+5)continue;
+  if(roadDist(x,z)<roadWidth/2+3.2)continue;
+  const h=groundHeight(x,z);if(h<seaLevel+.9||beachAmount(x,z,h)>.35)continue;
+  const ri=riverInfo(x,z);if(ri.d<ri.half+ri.bank*.6)continue;
+  if(isOccupied(x,z,.8))continue;
+  const sc=.22+rand()*.5;
+  addRock(x,h+.02,z,sc*(.9+rand()*.6),sc*(.55+rand()*.4),sc*(.8+rand()*.5),Math.floor(rand()*5),rand()<.4?1:0);
+  placedStones++;
+ }
+}
+
 // ===== Distant islands for horizon depth: hazy twin-peak silhouettes rooted under the waterline =====
 {
  const farMat=new THREE.MeshStandardMaterial({color:0x8ea7b2,roughness:1,metalness:0,envMapIntensity:.08});
@@ -2960,7 +3037,7 @@ for(const s of CITY.ew){
 }
 
 // ===== Realistic instanced grass tufts & wildflowers across the meadows =====
-const grassUniforms={uTime:{value:0}};
+const grassUniforms={uTime:{value:0},uCarPos:{value:new THREE.Vector3(0,-999,0)},uCarSpeed:{value:0}};
 {
  const makeGrassTuftTexture=()=>{
   const S=128,t=canvasTex(S,S,(g,w,h)=>{
@@ -3029,17 +3106,32 @@ const grassUniforms={uTime:{value:0}};
  grassMat.name='grass-tufts';
  grassMat.onBeforeCompile=sh=>{
   sh.uniforms.uTime=grassUniforms.uTime;
-  sh.vertexShader='uniform float uTime;\n'+sh.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+  sh.uniforms.uCarPos=grassUniforms.uCarPos;
+  sh.uniforms.uCarSpeed=grassUniforms.uCarSpeed;
+  sh.vertexShader='uniform float uTime;uniform vec3 uCarPos;uniform float uCarSpeed;\n'+sh.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
    #ifdef USE_INSTANCING
     vec2 ip=vec2(instanceMatrix[3][0],instanceMatrix[3][2]);
-    float sw=sin(uTime*1.75+ip.x*.31+ip.y*.37)+0.55*sin(uTime*3.6+ip.x*.83-ip.y*.57);
+    float gust=0.74+0.26*sin(uTime*0.62+ip.x*.045+ip.y*.052);
+    float sw=(sin(uTime*1.75+ip.x*.31+ip.y*.37)+0.55*sin(uTime*3.6+ip.x*.83-ip.y*.57))*gust;
     float tip=uv.y*uv.y;
     transformed.x+=sw*tip*0.17;
     transformed.z+=cos(uTime*1.45+ip.x*.27+ip.y*.43)*tip*0.11;
+    // tyres part and flatten the blades as the car passes: radial bow away from the body
+    vec2 tgRel=ip-uCarPos.xz;
+    float tgD=length(tgRel);
+    float tgNear=(1.0-smoothstep(0.55,3.45,tgD))*clamp(uCarSpeed*0.42,0.0,1.0);
+    if(tgNear>0.001){
+     vec2 tgDir=tgRel/max(tgD,0.001);
+     vec2 tgX=normalize(instanceMatrix[0].xz+vec2(1e-5));
+     vec2 tgZ=normalize(instanceMatrix[2].xz+vec2(1e-5));
+     transformed.x+=(dot(tgDir,tgX)*0.42+0.10)*tgNear*tip;
+     transformed.z+=(dot(tgDir,tgZ)*0.42+0.10)*tgNear*tip;
+     transformed.y*=1.0-0.42*tgNear*(1.0-tip*0.35);
+    }
    #endif`);
  };
- grassMat.customProgramCacheKey=()=>'grass-wind-v1';
- const GRASS_TARGET=isMobile?6200:15500;
+ grassMat.customProgramCacheKey=()=>'grass-wind-v2';
+ const GRASS_TARGET=isMobile?9400:26500;
  const grassMesh=new THREE.InstancedMesh(tuftGeo,grassMat,GRASS_TARGET);
  grassMesh.name='grass meadow';grassMesh.frustumCulled=false;grassMesh.castShadow=false;grassMesh.receiveShadow=true;
  const dummy=new THREE.Object3D(),colObj=new THREE.Color();
@@ -3047,10 +3139,10 @@ const grassUniforms={uTime:{value:0}};
  while(placed<GRASS_TARGET&&attempts<GRASS_TARGET*30){
   attempts++;
   let x,z;
-  const nearRoad=rand()<.56;
+  const nearRoad=rand()<.72;
   if(nearRoad){
    const i=Math.floor(rand()*ROAD_N),s=ROAD_SAMPLES[i];
-   const side=rand()<.5?-1:1,lat=side*(roadWidth/2+3.2+rand()*rand()*26);
+   const side=rand()<.5?-1:1,lat=side*(roadWidth/2+2.9+Math.pow(rand(),1.8)*19);
    x=s.x+s.sx*lat+(rand()-.5)*3.2;z=s.z+s.sz*lat+(rand()-.5)*3.2;
   }else{
    const a=rand()*Math.PI*2,rf=Math.sqrt(rand())*.93;
@@ -3058,22 +3150,23 @@ const grassUniforms={uTime:{value:0}};
   }
   if((x/islandRx)**2+(z/islandRz)**2>.9)continue;
   const q=roadQuery(x,z);
-  if(q.dist<roadWidth/2+2.8)continue;
+  if(q.dist<roadWidth/2+2.5)continue;
   if(q.bridgeW>.05)continue;
   const ri=riverInfo(x,z);if(ri.d<ri.half+ri.bank*.62)continue;
   if(x>DT.x0-.5&&x<DT.x1+.5&&z>DT.z0-.5&&z<DT.z1+.5)continue;
   const y=groundHeight(x,z);if(y<seaLevel+.82||y>13.5)continue;
   if(beachAmount(x,z,y)>.28)continue;
   if(isOccupied(x,z,1.35))continue;
-  const w=.62+rand()*1.12,h=.38+rand()*.58;
+  const w=.68+rand()*1.22,h=.44+rand()*.66;
   dummy.position.set(x,y-.03,z);
   dummy.rotation.set(0,rand()*Math.PI*2,0);
   dummy.scale.set(w,h,w);
   dummy.updateMatrix();
   grassMesh.setMatrixAt(placed,dummy.matrix);
-  const dry=rand();
-  if(dry<.1)colObj.setRGB(1.0,.93,.66);
-  else{const g=rand();colObj.setRGB(.72+.24*g,.84+.15*g,.58+.2*g);}
+  const dry=rand(),g=rand();
+  if(dry<.085)colObj.setRGB(.98,.9,.62);
+  else if(dry<.17)colObj.setRGB(.66+.18*g,.78+.14*g,.4+.15*g);
+  else colObj.setRGB(.54+.25*g,.72+.2*g,.33+.2*g);
   grassMesh.setColorAt(placed,colObj);
   placed++;
  }
@@ -3143,18 +3236,31 @@ function makeTuftGeometry(planesCount){
  mountainMat.name='mountain-grass-tufts';
  mountainMat.onBeforeCompile=sh=>{
   sh.uniforms.uTime=grassUniforms.uTime;
-  sh.vertexShader='uniform float uTime;\n'+sh.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+  sh.uniforms.uCarPos=grassUniforms.uCarPos;
+  sh.uniforms.uCarSpeed=grassUniforms.uCarSpeed;
+  sh.vertexShader='uniform float uTime;uniform vec3 uCarPos;uniform float uCarSpeed;\n'+sh.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
    #ifdef USE_INSTANCING
     vec2 ip=vec2(instanceMatrix[3][0],instanceMatrix[3][2]);
-    float gust=0.58+0.42*sin(uTime*0.47+ip.x*0.043+ip.y*0.037);
+    float gust=0.72+0.28*sin(uTime*0.47+ip.x*0.043+ip.y*0.037);
     float sw=(sin(uTime*1.92+ip.x*.27+ip.y*.34)+0.46*sin(uTime*4.15+ip.x*.88-ip.y*.57))*gust;
     float tip=uv.y*uv.y;
     transformed.x+=sw*tip*0.22;
     transformed.z+=cos(uTime*1.58+ip.x*.23+ip.y*.39)*tip*0.14;
+    vec2 tgRel=ip-uCarPos.xz;
+    float tgD=length(tgRel);
+    float tgNear=(1.0-smoothstep(0.55,3.35,tgD))*clamp(uCarSpeed*0.42,0.0,1.0);
+    if(tgNear>0.001){
+     vec2 tgDir=tgRel/max(tgD,0.001);
+     vec2 tgX=normalize(instanceMatrix[0].xz+vec2(1e-5));
+     vec2 tgZ=normalize(instanceMatrix[2].xz+vec2(1e-5));
+     transformed.x+=(dot(tgDir,tgX)*0.4+0.08)*tgNear*tip;
+     transformed.z+=(dot(tgDir,tgZ)*0.4+0.08)*tgNear*tip;
+     transformed.y*=1.0-0.34*tgNear*(1.0-tip*0.35);
+    }
    #endif`);
  };
- mountainMat.customProgramCacheKey=()=>'mountain-grass-wind-v1';
- const MTN_TARGET=isMobile?2800:7600;
+ mountainMat.customProgramCacheKey=()=>'mountain-grass-wind-v2';
+ const MTN_TARGET=isMobile?3400:9200;
  const mGeo=makeTuftGeometry(isMobile?2:3);
  const mtnMesh=new THREE.InstancedMesh(mGeo,mountainMat,MTN_TARGET);
  mtnMesh.name='mountain grass';mtnMesh.frustumCulled=false;mtnMesh.castShadow=false;mtnMesh.receiveShadow=true;
@@ -3248,7 +3354,7 @@ bakeStatic();
 
 // ===== Vehicle: realistic sports coupe (smooth lofted body, flush greenhouse, detailed alloys & lighting) =====
 const carPaintColors=[0x9e241c,0x17365f,0xc9ccd0,0x14171b,0x8f6f42,0x143c2f];
-const carPaintMats=carPaintColors.map((color,i)=>{const m=new THREE.MeshPhysicalMaterial({color,metalness:.62,roughness:.31,clearcoat:1,clearcoatRoughness:.03,envMapIntensity:1.25,reflectivity:.9,normalMap:DETAIL_N.paint,normalScale:new THREE.Vector2(.13,.13),clearcoatNormalMap:DETAIL_N.paint,clearcoatNormalScale:new THREE.Vector2(.08,.08)});m.name='car-paint-'+i;return m;});
+const carPaintMats=carPaintColors.map((color,i)=>{const m=new THREE.MeshPhysicalMaterial({color,metalness:.50,roughness:.36,clearcoat:.92,clearcoatRoughness:.045,envMapIntensity:1.06,reflectivity:.84,normalMap:DETAIL_N.paint,normalScale:new THREE.Vector2(.13,.13),clearcoatNormalMap:DETAIL_N.paint,clearcoatNormalScale:new THREE.Vector2(.08,.08)});m.name='car-paint-'+i;return m;});
 let paintIdx=0,carPaint=carPaintMats[0];
 // real tinted automotive glass: dark dielectric base (not metal), crisp clearcoat reflections,
 // slight transparency so the cabin interior reads through the side/rear glass instead of a mirror blob
@@ -3787,7 +3893,7 @@ const carReflection=(()=>{
  const cubeCam=new THREE.CubeCamera(.35,900,cubeRT);
  scene.add(cubeCam);
  const mats=[
-  ...carPaintMats.map(m=>[m,.92]),[carGlassMat,.92],[pillarMat,1.0],[carChromeMat,1.12],[rimMat,1.08],
+  ...carPaintMats.map(m=>[m,.86]),[carGlassMat,.88],[pillarMat,1.0],[carChromeMat,1.12],[rimMat,1.08],
   [rimDarkMat,.92],[brakeMat,.85],[carTrimMat,.82],[grilleMat,.8],[mirrorMat,1.05]
  ];
  for(const [m,k] of mats){m.userData.envBase=m.envMapIntensity;m.envMap=cubeRT.texture;m.envMapIntensity=m.userData.envBase*k;m.needsUpdate=true;}
@@ -4372,7 +4478,18 @@ function birdCall(ctx,bus,t,kind){
   }
  }catch(e){}
 }
+let lastHapticAt=0;
+// Short, throttled vibration patterns for phones: impacts, shifts and ABS pulses only — never continuous rumble.
+function pulseHaptic(pattern){
+ if(!isMobile&&!coarsePointer)return;
+ if(typeof navigator==='undefined'||!navigator.vibrate)return;
+ const now=performance.now();
+ if(now-lastHapticAt<50)return;
+ lastHapticAt=now;
+ try{navigator.vibrate(pattern);}catch(e){}
+}
 function playImpactSound(power){
+ pulseHaptic(power>11?[34,26,68]:[22,20,40]);
  if(!audioCtx||!audio||!soundOn||paused)return;
  try{
   const t=audioCtx.currentTime,p=clamp(power/22,0,1);
@@ -4792,17 +4909,17 @@ function tireLateralCurve(alpha){
 function surfaceGrip(surf,x,z){
  if(activeMapId==='la'&&LA)return LA.surfaceGrip(surf,x,z);
  if(surf.onRoad){
-  if(surf.dirt)return {mu:.76,roll:3.9,bump:.009,soft:1.2,type:'dirt',label:'طريق ترابي',dust:'mud',track:1};
-  if(surf.q&&surf.q.bridgeW>.55&&surf.q.dist<roadWidth/2+.55)return {mu:1.02,roll:1.25,bump:.0016,soft:0,type:'bridge',label:'جسر',track:0};
-  if(surf.cityStreet)return {mu:1.05,roll:1.05,bump:.0008,soft:0,type:'city',label:'شارع المدينة',track:0};
-  return {mu:1.07,roll:1.0,bump:.0005,soft:0,type:'asphalt',label:'أسفلت',track:0};
+  if(surf.dirt)return {mu:.80,roll:3.9,bump:.009,soft:1.2,type:'dirt',label:'طريق ترابي',dust:'mud',track:1};
+  if(surf.q&&surf.q.bridgeW>.55&&surf.q.dist<roadWidth/2+.55)return {mu:1.08,roll:1.25,bump:.0016,soft:0,type:'bridge',label:'جسر',track:0};
+  if(surf.cityStreet)return {mu:1.11,roll:1.05,bump:.0008,soft:0,type:'city',label:'شارع المدينة',track:0};
+  return {mu:1.12,roll:1.0,bump:.0005,soft:0,type:'asphalt',label:'أسفلت',track:0};
  }
- if(surf.slab)return {mu:.99,roll:1.1,bump:.0007,soft:0,type:'slab',label:'رصيف',track:0};
+ if(surf.slab)return {mu:1.03,roll:1.1,bump:.0007,soft:0,type:'slab',label:'رصيف',track:0};
  const gh=groundHeight(x,z);
- if(beachAmount(x,z,gh)>.4)return {mu:.47,roll:8.6,bump:.015,soft:12.5,type:'sand',label:'رمل',dust:'sand',track:1};
+ if(beachAmount(x,z,gh)>.4)return {mu:.50,roll:8.6,bump:.015,soft:12.5,type:'sand',label:'رمل',dust:'sand',track:1};
  const ri=riverInfo(x,z);
- if(ri.d<ri.half+ri.bank*.55)return {mu:.53,roll:6.5,bump:.011,soft:5.0,type:'grass',label:'عشب رطب',dust:'mud',track:1};
- return {mu:.62,roll:4.8,bump:.009,soft:3.8,type:'grass',label:'عشب',dust:'grass',track:1};
+ if(ri.d<ri.half+ri.bank*.55)return {mu:.57,roll:6.5,bump:.011,soft:5.0,type:'grass',label:'عشب رطب',dust:'mud',track:1};
+ return {mu:.66,roll:4.8,bump:.009,soft:3.8,type:'grass',label:'عشب',dust:'grass',track:1};
 }
 function stepVehicle(h,thr,brk,driftKey,steerIn){
  let fx=Math.sin(car.yaw),fz=Math.cos(car.yaw),rx=Math.cos(car.yaw),rz=-Math.sin(car.yaw);
@@ -4950,7 +5067,7 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  // so drift entry (handbrake / Scandinavian flick) and throttle-on drifts stay controllable.
  const counter=(-Math.sign(car.slipAngle||0)*steerIn)>.25;
  let tcCut=driftKey?0:clamp(.42*cornering+.64*slide+.24*smoothstep(.18,.6,yawErr)+.30*clamp(car.wheelSlip||0,0,1.2),0,.90);
- if(slide>.18&&thr>.25&&(counter||slipAbs>.16))tcCut*=.32;
+ if(slide>.22&&thr>.35&&counter)tcCut*=.35;
  const driveForceEff=driveForce*(1-tcCut);
  let FxRdrive=clamp(driveForceEff,-maxRearTrac,maxRearTrac);
  let spinExcess=0;
@@ -4987,7 +5104,7 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  let Mz=VEH.lf*FyF*Math.cos(delta)-VEH.lr*FyR;
  // aerodynamic yaw damping + weathervane stability: air loads grow with speed², gently resisting
  // rapid rotation so fast sweepers feel planted without dulling low-speed rotation
- const aeroDamp=VEH.yawInertia*.34*smoothstep(14,52,speed)*(smoothstep(20,60,speed)*.5+.5);
+ const aeroDamp=VEH.yawInertia*.46*smoothstep(14,52,speed)*(smoothstep(20,60,speed)*.5+.5);
  Mz-=car.yawRate*aeroDamp;
  if(!driftKey&&vf>2.5&&speed>3){
   const assist=mix(1,.10,clamp(car.hitTimer/.24,0,1));
@@ -4995,10 +5112,10 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
   const maxYaw=gripMax/Math.max(speed,5);
   let target=vf*Math.tan(delta)/VEH.wheelbase;
   target=clamp(target,-maxYaw,maxYaw)*mix(1,.9,smoothstep(6,50,speed));
-  Mz+=VEH.yawInertia*(target-car.yawRate)*2.35*assist;
+  Mz+=VEH.yawInertia*(target-car.yawRate)*2.85*assist;
   const beta=Math.atan2(vl,Math.max(vf,2));
-  const betaLim=.07;
-  if(vf>4&&Math.abs(beta)>betaLim)Mz+=Math.sign(beta)*VEH.yawInertia*Math.min(1.6,Math.abs(beta)-betaLim)*2.0*assist;
+  const betaLim=.058;
+  if(vf>4&&Math.abs(beta)>betaLim)Mz+=Math.sign(beta)*VEH.yawInertia*Math.min(1.6,Math.abs(beta)-betaLim)*2.7*assist;
  }
  // ---- aerodynamic drag, cornering scrub & rolling resistance ----
  const FxDrag=-VEH.dragK*vf*Math.abs(vf);
@@ -5213,7 +5330,7 @@ function springStep(val,vel,target,k,c,h){
  vel+=((target-val)*k-vel*c)*h;
  return [val+vel*h,vel];
 }
-let prevGearSm=1,prevThrSm=0,exhaustAcc=0,popCooldown=-99,lastSurfaceToast=-99,lastSuspensionThump=-99;
+let prevGearSm=1,prevThrSm=0,exhaustAcc=0,popCooldown=-99,lastSurfaceToast=-99,lastSuspensionThump=-99,absWasActive=false;
 function playBackfireSound(power=1,rpm=0){
  if(!audioCtx||!audio||!soundOn||paused)return;
  try{
@@ -5329,6 +5446,7 @@ function updateVehicle(dt,time){
   car.bounceVel-=clamp(Math.abs(car.rpm/7400-.55)*.16+.06,.06,.18);
   car.shake=Math.max(car.shake,.10);
   if(typeof playGearShiftSound==='function')playGearShiftSound(car.gear>prevGearSm);
+  pulseHaptic(12);
  }
  // per-wheel suspension: the wheel carriers follow the terrain plane, then each corner adds independent
  // spring-damper travel over its own patch, distance-driven micro-relief chatter (so bumps sweep past with speed
@@ -5404,6 +5522,8 @@ function updateVehicle(dt,time){
   car.shake=Math.max(car.shake,hv*.045+engShake);
  }
  if(car.absActive&&spd>4){car.bounceVel+=Math.sin(time*54)*dt*2.4*clamp(spd/25,0,1);car.shake=Math.max(car.shake,.14);}
+ if(car.absActive&&!absWasActive)pulseHaptic([8,22,8]);
+ absWasActive=!!car.absActive;
  // idle / rev vibration and wheelspin buzz always feed the camera, even standing still
  car.shake=Math.max(car.shake,engShake+clamp(car.wheelSlip||0,0,1)*.075+(car.longSlip>.25?.035:0));
  [car.bounce,car.bounceVel]=springStep(car.bounce,car.bounceVel,0,132,14,dt);
@@ -5453,7 +5573,7 @@ function updateVehicle(dt,time){
    // shredded rubber granules sprayed off the sliding tyres (visible behind the smoke)
    if(rand()<.62)spawnParticle(wx,wy+.1,wz,car.vx*.25-fx*(2+rand()*3.5)+(rand()-.5)*2.4,.9+rand()*2.2,car.vz*.25-fz*(2+rand()*3.5)+(rand()-.5)*2.4,.08+rand()*.09,.55+rand()*.5,.10,.10,.11,11,.35,0,.95,{shape:1,rot:rand()*6.283,spin:(rand()-.5)*13,bounce:.32,floor:surf.y});
   }
-  if((car.driftAmount>.55||driftKey)&&spd>13&&time-lastDriftToast>9000){lastDriftToast=time;showToast('انجراف مثالي!',1500);}
+  if((car.driftAmount>.55||driftKey)&&spd>13&&time-lastDriftToast>9000){lastDriftToast=time;showToast('انجراف مثالي!',1500);pulseHaptic([16,30,24]);}
  }else smokeAcc=0;
  const dustKind=ginfo.dust||'mud',sliding=Math.abs(car.slipR||0)>.16;
  if((car.offRoad||car.onDirt)&&spd>3.0){
@@ -5829,7 +5949,11 @@ function updateWorld(dt,time){
  riverUniforms.uTime.value=time;
  skyUniforms.uTime.value=time;
  skyDome.position.copy(camera.position);
- if(typeof grassUniforms!=='undefined')grassUniforms.uTime.value=time;
+ if(typeof grassUniforms!=='undefined'){
+  grassUniforms.uTime.value=time;
+  grassUniforms.uCarPos.value.set(car.x,car.y,car.z);
+  grassUniforms.uCarSpeed.value=Math.hypot(car.vx,car.vz);
+ }
  water.material.uniforms.time.value=time*.55;
  if(activeMapId==='la'&&LA)LA.update(dt,time,camera);
  if(nightApplied!==nightTarget&&dt>0){
