@@ -1226,11 +1226,14 @@ export function buildLosAngelesWorld(ctx){
   g.translate(x,y,z);return put(bucket,g,hex);
  }
  function cyl(bucket,rt,rb,h,seg,x,y,z,hex=0xffffff,rx=0,rz=0,open=false){
+  // desktop meshes get a higher radial tessellation so poles, hydrants and props read round up close
+  if(!lowSpec)seg=Math.max(seg,Math.round(seg*1.7));
   const g=new THREE.CylinderGeometry(rt,rb,h,seg,1,open);
   if(rx)g.rotateX(rx);if(rz)g.rotateZ(rz);
   g.translate(x,y,z);return put(bucket,g,hex);
  }
  function sph(bucket,r,wSeg,hSeg,x,y,z,hex=0xffffff,sx=1,sy=1,sz=1){
+  if(!lowSpec){wSeg=Math.round(wSeg*1.7);hSeg=Math.round(hSeg*1.6);}
   const g=new THREE.SphereGeometry(r,wSeg,hSeg);
   if(sx!==1||sy!==1||sz!==1)g.scale(sx,sy,sz);
   g.translate(x,y,z);return put(bucket,g,hex);
@@ -1616,6 +1619,7 @@ export function buildLosAngelesWorld(ctx){
  const TEXLEN_BY_CLS={freeway:16,highway:14,arterial:12,street:10,pier:8,dirt:9};
  function tubeBetween(bucket,ax,ay,az,bx,by,bz,r,hex,seg=4){
   const dx=bx-ax,dy=by-ay,dz=bz-az,len=Math.hypot(dx,dy,dz);if(len<.01)return;
+  if(!lowSpec)seg=Math.max(6,Math.round(seg*1.65));
   const g=new THREE.CylinderGeometry(r,r,len,seg,1,false);
   const q=new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),new THREE.Vector3(dx/len,dy/len,dz/len));
   g.applyQuaternion(q);g.translate((ax+bx)/2,(ay+by)/2,(az+bz)/2);put(bucket,g,hex);
@@ -3217,43 +3221,113 @@ export function buildLosAngelesWorld(ctx){
  MAT.bowl=new THREE.MeshStandardMaterial({color:0xffffff,vertexColors:true,roughness:.58,metalness:.2,side:THREE.DoubleSide,envMapIntensity:.5});
 
  // ---------- vegetation helpers (merged into wood / foliage buckets) ----------
+ // High-poly organic canopy blob: displaced icosphere with smooth radial normals so even distant
+ // street trees read as full, rounded foliage instead of faceted balls. Street/landmark trees
+ // (forceY supplied) get double subdivision on desktop; scattered scrub stays light on phones.
+ function organicBlob(r,detail,seed){
+  const geo=new THREE.IcosahedronGeometry(r,detail);
+  const pos=geo.attributes.position,nrm=geo.attributes.normal;
+  for(let i=0;i<pos.count;i++){
+   const x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i),l=Math.hypot(x,y,z)||1;
+   const ux=x/l,uy=y/l,uz=z/l;
+   const n=Math.sin(ux*2.7+uy*3.3+uz*2.1+seed)*.5
+          +Math.sin(uy*4.9-uz*3.7+ux*2.6+seed*1.7)*.3
+          +Math.sin(uz*6.1+ux*4.3-uy*3.9+seed*2.3)*.2;
+   const s=1+n*.19;
+   pos.setXYZ(i,ux*r*s,uy*r*s,uz*r*s);
+   nrm.setXYZ(i,ux,uy,uz);
+  }
+  return geo;
+ }
+ // Curved, V-folded palm frond strip built from a lightweight grid (replaces 4-sided cones).
+ function palmFrondGeo(len,wid){
+  const segL=lowSpec?3:4,segW=2,pos=[],uv=[],idx=[];
+  for(let i=0;i<=segL;i++){
+   const t=i/segL,x=t*len;
+   const arch=Math.sin(t*1.85)*len*.16-t*t*len*.44;
+   const taper=.22+.78*Math.sin(Math.PI*Math.min(1,t*.92+.07));
+   const w=wid*taper;
+   for(let j=0;j<=segW;j++){
+    const s=j/segW*2-1;
+    pos.push(x,arch-Math.abs(s)*w*.24+s*w*.04,s*w*.5);
+    uv.push(t,j/segW);
+   }
+  }
+  for(let i=0;i<segL;i++)for(let j=0;j<segW;j++){const a=i*(segW+1)+j,b=a+segW+1;idx.push(a,b,a+1,a+1,b,b+1);}
+  const g=new THREE.BufferGeometry();g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));g.setIndex(idx);g.computeVertexNormals();
+  return g;
+ }
  function tree(x,z,size=1,kind=0,forceY){
   const gy=forceY!==undefined?forceY:GS(x,z);
   const r=seeded(Math.floor(Math.abs(x*37.7+z*91.3+13.1))*1000+5);
-  const th=(1.7+r()*1.3)*size;
-  cyl('wood',.11*size,.19*size,th,5,x,gy+th/2,z,0x6b533c);
+  const street=forceY!==undefined;
+  const th=(1.9+r()*1.3)*size;
+  // flared root collar + tapered trunk
+  cyl('wood',.105*size,.205*size,th*.24,10,x,gy+th*.12,z,0x5d4834);
+  cyl('wood',.082*size,.135*size,th*.86,10,x,gy+th*.55,z,0x6b533c);
+  // angled boughs reaching into the crown
+  const nb=street?3:2;
+  for(let i=0;i<nb;i++){
+   const a=i/nb*Math.PI*2+r()*1.2,lean=.5+r()*.4,bl=th*.52;
+   const bg=new THREE.CylinderGeometry(.03*size,.07*size,bl,7);
+   bg.translate(0,bl/2,0);bg.rotateZ(lean);bg.rotateY(a);
+   bg.translate(x,gy+th*(.68+r()*.1),z);
+   put('wood',bg,i%2?0x6a523a:0x5f4a35);
+  }
   const cols=[0x4f7c3a,0x5d8a43,0x446f35,0x6b9147,0x7b8f45];
-  const col=kind===1?0x7c8448:cols[Math.floor(r()*cols.length)];
-  const cr=(1.6+r()*1.0)*size;
-  sph('foliage',cr,6,4,x,gy+th+cr*.5,z,col,1,.86,1);
-  if(r()>.4){
-   const ox=(r()-.5)*cr*1.1,oz=(r()-.5)*cr*1.1;
-   sph('foliage',cr*.64,5,3,x+ox,gy+th+cr*.78,z+oz,col,1,.9,1);
+  const baseCol=kind===1?0x7c8448:cols[Math.floor(r()*cols.length)];
+  const baseC=new THREE.Color(baseCol);
+  const cr=(1.6+r()*.95)*size;
+  // overlapping organic clusters form a broad, irregular crown; per-blob tonal jitter adds depth
+  const blobs=street&&!lowSpec?4:3;
+  const crownBase=gy+th*.96;
+  for(let i=0;i<blobs;i++){
+   const phi=Math.acos(1-2*(i+.5)/blobs),ang=i*2.399963+r()*.7;
+   const rad=i===0?0:cr*(.34+r()*.36);
+   const br=i===0?cr*.64:cr*(.42+r()*.26);
+   const bx=x+Math.sin(phi)*Math.cos(ang)*rad,bz=z+Math.sin(phi)*Math.sin(ang)*rad;
+   const by=crownBase+Math.cos(phi)*cr*.34+(i===0?cr*.14:cr*.22);
+   // hero centre blob gets double subdivision on desktop; surrounding clusters stay lighter
+   const detail=(street&&!lowSpec&&i===0)?2:1;
+   const blob=organicBlob(br,detail,i*1.7+(x*.11+z*.07));
+   blob.translate(bx,by,bz);
+   const shade=.84+r()*.28+Math.cos(phi)*.07;
+   const c=baseC.clone().multiplyScalar(shade);
+   put('foliage',blob,c.getHex());
   }
  }
  function palm(x,z,h=6.2,lean=0.6,forceY){
   const gy=forceY!==undefined?forceY:GS(x,z);
   const r=seeded(Math.floor(Math.abs(x*53.3+z*77.1+7))*1000+3);
   const dir=r()*Math.PI*2,lx=Math.cos(dir),lz=Math.sin(dir);
-  const segs=3;
+  const scale=Math.max(.8,Math.min(1.35,h/6.2));
+  // gently curved, tapering trunk in four segments with visible ring segments
+  const segs=4;
   for(let i=0;i<segs;i++){
-   const ax=x+lx*lean*i/segs,az=z+lz*lean*i/segs;
-   const bx=x+lx*lean*(i+1)/segs,bz=z+lz*lean*(i+1)/segs;
-   tubeBetween('wood',ax,gy+h*i/segs,az,bx,gy+h*(i+1)/segs,bz,.19-.03*i,0x8a6f4d,5);
+   const u0=i/segs,u1=(i+1)/segs;
+   const ax=x+lx*lean*u0*u0,az=z+lz*lean*u0*u0;
+   const bx=x+lx*lean*u1*u1,bz=z+lz*lean*u1*u1;
+   tubeBetween('wood',ax,gy+h*u0,az,bx,gy+h*u1,bz,(.215-.048*i)*scale,i%2?0x8a6f4d:0x7c6343,lowSpec?6:9);
   }
   const tx2=x+lx*lean,tz2=z+lz*lean,ty=gy+h;
-  for(let k=0;k<7;k++){
-   const a=k*Math.PI*2/7+r()*.4;
-   const fl=2.3+r()*.8;
-   const fg=new THREE.ConeGeometry(.52,fl,4,1,false);
-   fg.scale(1,1,.24);
-   fg.translate(0,fl/2,0);
-   fg.rotateZ(-(Math.PI/2+.4+r()*.28));
+  // crown bulb where the fronds converge
+  sph('foliage',.4*scale,8,6,tx2,ty-.06,tz2,0x5a7d3e);
+  const fronds=lowSpec?8:11;
+  for(let k=0;k<fronds;k++){
+   const a=k/fronds*Math.PI*2+r()*.35,fl=(1.95+r()*.7)*scale,fw=(.58+r()*.16)*scale;
+   const fg=palmFrondGeo(fl,fw);
+   fg.rotateZ(.14+r()*.3);
    fg.rotateY(a);
-   fg.translate(tx2,ty-.12,tz2);
-   put('foliage',fg,k%2?0x4f7d3c:0x5c8b45);
+   fg.translate(tx2,ty-.05,tz2);
+   put('foliage',fg,k%3===0?0x4f7d3c:k%3===1?0x5c8b45:0x497536);
   }
-  sph('foliage',.36,5,4,tx2,ty,tz2,0x5a7d3e);
+  // a couple of dry fronds hanging below the crown
+  for(let k=0;k<(lowSpec?1:2);k++){
+   const a=r()*Math.PI*2,fg=palmFrondGeo(1.5*scale,.42*scale);
+   fg.rotateZ(-1.12+r()*.24);fg.rotateY(a);fg.translate(tx2,ty-.18,tz2);
+   put('foliage',fg,0x8a7a45);
+  }
+  for(let k=0;k<3;k++){const a=k*2.1+r();sph('foliage',.14*scale,7,5,tx2+Math.cos(a)*.22,ty-.26,tz2+Math.sin(a)*.22,0x54432a);}
  }
 
  // ---------- footprint & site validation ----------
