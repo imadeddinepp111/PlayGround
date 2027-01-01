@@ -333,7 +333,7 @@ export function buildLosAngelesWorld(ctx){
     g.fillStyle='rgba(214,196,164,.16)';g.fillRect(44,0,38,H);
     g.restore();return;
    }
-   noisyBase(g,W,H,'#41454a',460,16);
+   noisyBase(g,W,H,'#5d5f61',460,16);
    // faint tar seams & patches
    const r2=seeded(kind.length*733+17);
    for(let i=0;i<5;i++){g.fillStyle=`rgba(20,22,24,${.10+r2()*.12})`;g.fillRect(r2()*W,r2()*H,10+r2()*26,2+r2()*5);}
@@ -830,7 +830,7 @@ export function buildLosAngelesWorld(ctx){
  const PB={};
  // asphalt, pier timber & dirt micro-relief
  PB.roadN=normalMapTex(256,(x,y)=>{const u=x/256,v=y/256;const agg=tNoise(u,v,64,1.7);const bump=tFbm(u,v,6,4.2,3);const crack=Math.abs(tFbm(u,v,5,8.9,2)-.5)<.012?-.9:0;return agg*.32+bump*.5+crack;},2.6);
- PB.roadR=roughMapTex(256,(x,y)=>{const u=x/256,v=y/256;const n=tFbm(u,v,10,2.3,3),patch=tNoise(u,v,3,6.1);return .80+(n-.5)*.16-(patch>.66?.09:0);});
+ PB.roadR=roughMapTex(256,(x,y)=>{const u=x/256,v=y/256;const n=tFbm(u,v,10,2.3,3),patch=tNoise(u,v,3,6.1);return .87+(n-.5)*.11-(patch>.68?.035:0);});
  PB.pierN=normalMapTex(256,(x,y)=>{const u=x/256,v=y/256;const fy=(v*8)%1;const grain=tNoise(u*4,v,16,3.2);const gap=fy<.04?-.9:0;return grain*.35-Math.abs(fy-.5)*.25+gap;},2.2);
  PB.pierR=roughMapTex(256,(x,y)=>{const u=x/256,v=y/256;const n=tFbm(u,v,8,5.2,3);return .78+(n-.5)*.15+((v*8)%1<.04?-.18:0);});
  PB.dirtN=normalMapTex(128,(x,y)=>{const u=x/128,v=y/128;return tNoise(u,v,20,2.4)*.7+tFbm(u,v,7,5.2,2)*.45;},2.2);
@@ -1107,14 +1107,14 @@ export function buildLosAngelesWorld(ctx){
  MAT.terrain=new THREE.MeshStandardMaterial({vertexColors:true,map:TEX.ground,normalMap:PB.groundN,normalScale:new THREE.Vector2(.7,.7),roughnessMap:PB.groundR,roughness:1,metalness:0,envMapIntensity:.30});
  TEX.ground.repeat.set(1,1);
  const roadMatDef=(map,rN=PB.roadN,roughMap=PB.roadR,env=.42)=>{
-  const common={map,normalMap:rN,normalScale:new THREE.Vector2(.55,.55),roughnessMap:roughMap,vertexColors:true,roughness:1,metalness:.04,envMapIntensity:env,polygonOffset:true,polygonOffsetFactor:-1};
-  // Desktop LA roads get a thin tar clearcoat for crisp low-sun sheen; phones keep the lighter standard BRDF.
-  return lowSpec?new THREE.MeshStandardMaterial(common):new THREE.MeshPhysicalMaterial({...common,clearcoat:.26,clearcoatRoughness:.48});
+  const common={map,normalMap:rN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:roughMap,vertexColors:true,roughness:1,metalness:.03,envMapIntensity:env,polygonOffset:true,polygonOffsetFactor:-1};
+  // Satin tarmac: only a whisper of clearcoat so sun glare reads on gentle crests without turning roads into wet mirrors.
+  return lowSpec?new THREE.MeshStandardMaterial(common):new THREE.MeshPhysicalMaterial({...common,clearcoat:.04,clearcoatRoughness:.7});
  };
- MAT.freeway=roadMatDef(TEX.road_freeway,PB.roadN,PB.roadR,.42);
- MAT.highway=roadMatDef(TEX.road_highway,PB.roadN,PB.roadR,.38);
- MAT.arterial=roadMatDef(TEX.road_arterial,PB.roadN,PB.roadR,.35);
- MAT.street=roadMatDef(TEX.road_street,PB.roadN,PB.roadR,.32);
+ MAT.freeway=roadMatDef(TEX.road_freeway,PB.roadN,PB.roadR,.26);
+ MAT.highway=roadMatDef(TEX.road_highway,PB.roadN,PB.roadR,.24);
+ MAT.arterial=roadMatDef(TEX.road_arterial,PB.roadN,PB.roadR,.22);
+ MAT.street=roadMatDef(TEX.road_street,PB.roadN,PB.roadR,.20);
  MAT.dirt=new THREE.MeshStandardMaterial({map:TEX.road_dirt,normalMap:PB.dirtN,normalScale:new THREE.Vector2(.8,.8),roughnessMap:PB.dirtR,vertexColors:true,roughness:1,metalness:0,envMapIntensity:.16});
  MAT.dirt.laDirt=true;
  // Material keys are bucket names; road buckets use the same names as MAT above.
@@ -1927,13 +1927,21 @@ export function buildLosAngelesWorld(ctx){
    const px=A.x+dx*t,pz=A.z+dz*t,ddx=x-px,ddz=z-pz,d2=ddx*ddx+ddz*ddz;
    const bw=A.bridgeW+(B.bridgeW-A.bridgeW)*t;
    const bf=1-smoothstep(.55,.95,bw);
-   if(bf<=0)continue;
    // Own the point from the nearest centreline, matching roadQuery's pick, so an adjacent wider road's
    // shoulder never benches this road's carriageway under a different height.
    const d=Math.sqrt(d2),edge=d-road.hw;
    if(edge>=reachPad)continue;
    const y=A.y+(B.y-A.y)*t;
-   const w=(1-smoothstep(LA_GRADE_CORE_PAD,reachPad,Math.max(0,edge)))*bf;
+   const coreW=1-smoothstep(LA_GRADE_CORE_PAD,reachPad,Math.max(0,edge));
+   let w;
+   if(bf<=0){
+    // Bridges stay open underneath so valleys remain visible beneath the deck, but a hillside
+    // rising above a bridge must still be cut clear of the carriageway instead of burying it.
+    if(b<=y-LA_ROAD_SINK)continue;
+    w=coreW;
+   }else{
+    w=coreW*bf;
+   }
    if(d<bestDist){bestDist=d;bestY=y;bestW=w;}
   }
   if(bestDist===Infinity)return b;
@@ -5754,7 +5762,7 @@ export function buildLosAngelesWorld(ctx){
   }
  }
 
- const atmosphere={zenith:0x2164c0,mid:0x6ea7e0,horizon:0xe2ebf1,ground:0xb4c4cf,sunCol:0xfff2d2,fog:0xcfdfe9,fogDensity:.00040,exposure:1.05,water:0x1b6482,distortion:2.5};
+ const atmosphere={zenith:0x195dbb,mid:0x4d8dd9,horizon:0xd4e5f3,ground:0x92b3cd,sunCol:0xfff0cd,fog:0xbdd6e9,fogDensity:.00036,exposure:1.05,water:0x0f5478,distortion:1.0};
 
  // =====================================================================================
  // 12. START POINT, COLLISION FENCES & PUBLIC INTERFACE

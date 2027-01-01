@@ -85,9 +85,9 @@ renderer.toneMappingExposure=isMobile?1.10:1.04;
 const MAX_ANISO=renderer.capabilities.getMaxAnisotropy();
 
 const scene=new THREE.Scene();
-const FOG_COLOR=0xb9d2e6;
+const FOG_COLOR=0xb9d3e9;
 scene.background=new THREE.Color(FOG_COLOR);
-scene.fog=new THREE.FogExp2(FOG_COLOR,.00058);
+scene.fog=new THREE.FogExp2(FOG_COLOR,.00050);
 const camera=new THREE.PerspectiveCamera(56,innerWidth/innerHeight,.1,1700);
 const postFX=createPostFX(renderer,{isMobile,width:innerWidth,height:innerHeight,pixelRatio:renderer.getPixelRatio()});
 const clock=new THREE.Clock();
@@ -99,19 +99,21 @@ function smoothstep(a,b,x){const t=clamp((x-a)/(b-a),0,1);return t*t*(3-2*t);}
 // Late-afternoon sun over the south-east coast, so the skyline is front-lit from the south.
 // Azimuth matches the HDRI's sun (≈39°) so image-based reflections and cast shadows share one light direction.
 const SUN_DIR=new THREE.Vector3(.684,.470,.558).normalize();
+postFX.setSun(SUN_DIR);
 const skyUniforms={
  uSunDir:{value:SUN_DIR.clone()},
- uZenith:{value:new THREE.Color(0x1e5fb8)},
- uMid:{value:new THREE.Color(0x5f9ddd)},
- uHorizon:{value:new THREE.Color(0xd3e5f2)},
- uGround:{value:new THREE.Color(0x9dbbd0)},
- uSunCol:{value:new THREE.Color(0xfff4d9)},
+ uZenith:{value:new THREE.Color(0x1a5fbe)},
+ uMid:{value:new THREE.Color(0x4c8cd8)},
+ uHorizon:{value:new THREE.Color(0xd4e6f4)},
+ uGround:{value:new THREE.Color(0x8fb4ce)},
+ uSunCol:{value:new THREE.Color(0xfff0cd)},
  uCloudLit:{value:new THREE.Color(0xffffff)},
- uCloudShade:{value:new THREE.Color(0xa7bccf)},
+ uCloudShade:{value:new THREE.Color(0x8fa9c4)},
  uTime:{value:0}
 };
 const skyMat=new THREE.ShaderMaterial({
  uniforms:skyUniforms,side:THREE.BackSide,depthTest:false,depthWrite:false,fog:false,
+ defines:isMobile?{LOW:1}:{},
  vertexShader:`varying vec3 vDir;
  void main(){vDir=normalize(position);vec4 mv=modelViewMatrix*vec4(position,1.0);gl_Position=projectionMatrix*mv;gl_Position.z=gl_Position.w;}`,
  fragmentShader:`
@@ -121,26 +123,53 @@ const skyMat=new THREE.ShaderMaterial({
  float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
  float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.0-2.0*f);
   return mix(mix(hash(i),hash(i+vec2(1.0,0.0)),f.x),mix(hash(i+vec2(0.0,1.0)),hash(i+vec2(1.0,1.0)),f.x),f.y);}
- float fbm(vec2 p){float v=0.0,a=0.5;mat2 m=mat2(1.6,1.2,-1.2,1.6);for(int i=0;i<5;i++){v+=a*noise(p);p=m*p;a*=0.5;}return v;}
+ float fbm(vec2 p){float v=0.0,a=0.5;mat2 m=mat2(1.6,1.2,-1.2,1.6);for(int i=0;i<4;i++){v+=a*noise(p);p=m*p;a*=0.5;}return v;}
+ float fbm2(vec2 p){float v=0.0,a=0.5;mat2 m=mat2(1.6,1.2,-1.2,1.6);for(int i=0;i<2;i++){v+=a*noise(p);p=m*p;a*=0.5;}return v;}
  void main(){
   vec3 d=normalize(vDir);
   float h=d.y;
-  float t1=clamp(h/0.26,0.0,1.0);t1=t1*t1*(3.0-2.0*t1);
-  float t2=pow(clamp((h-0.08)/0.9,0.0,1.0),0.72);
+  float t1=clamp(h/0.22,0.0,1.0);t1=t1*t1*(3.0-2.0*t1);
+  float t2=pow(clamp((h-0.05)/0.85,0.0,1.0),0.62);
   vec3 col=mix(uHorizon,uMid,t1);
   col=mix(col,uZenith,t2);
   if(h<0.0)col=mix(uHorizon,uGround,clamp(-h*6.0,0.0,1.0));
   float sd=max(dot(d,uSunDir),0.0);
-  col+=uSunCol*pow(sd,8.0)*0.10*smoothstep(-0.05,0.25,h);
-  col+=uSunCol*(smoothstep(0.99925,0.99985,sd)*1.35+pow(sd,1200.0)*0.9+pow(sd,160.0)*0.30+pow(sd,22.0)*0.12);
-  if(h>0.012){
-   vec2 uv=d.xz/(h+0.17)*0.52+vec2(uTime*0.0042,uTime*0.0016);
-   float c=fbm(uv+vec2(1.7,9.2));
-   float c2=fbm(uv*2.35+vec2(-4.0,2.0));
-   float dens=smoothstep(0.50,0.80,c+c2*0.17-0.05)*smoothstep(0.012,0.15,h);
-   float lit=clamp((c-0.44)*2.0+0.42+pow(sd,6.0)*0.3,0.0,1.0);
+  // sunward horizon scattering: warm coastal haze under a saturated blue zenith
+  vec2 sh=normalize(uSunDir.xz+vec2(1e-5)),dh=normalize(d.xz+vec2(1e-5));
+  float az=max(dot(sh,dh),0.0);
+  float hglow=exp(-max(h,0.0)*6.5)*pow(az,3.0);
+  col+=vec3(1.0,0.72,0.46)*hglow*0.20;
+  col+=uSunCol*pow(sd,10.0)*0.13*smoothstep(-0.06,0.24,h);
+  col+=uSunCol*(smoothstep(0.99935,0.99982,sd)*1.65+pow(sd,1500.0)*1.05+pow(sd,160.0)*0.34+pow(sd,22.0)*0.10);
+  if(h>0.008){
+   float hh=max(h,0.06);
+   vec2 cuv=d.xz/(hh+0.12)*3.0+vec2(uTime*0.012,uTime*0.0045);
+   // broken cumulus field: low-frequency domain warp shapes the cloud masses, a finer detail
+   // pass breaks the smooth edges into crisp billows, and a sun-shifted tap darkens the bellies
+   vec2 w=vec2(fbm2(cuv*0.36+vec2(1.7,9.2)),fbm2(cuv*0.36+vec2(8.3,2.8)))-0.375;
+   float c=fbm(cuv*0.72+w*1.15);
+   float det=fbm2(cuv*3.1+w*1.1+vec2(4.1,1.3));
+#ifdef LOW
+   float shape=c+(det-0.375)*0.42+(noise(cuv*10.5+w*2.2)-0.5)*0.05;
+#else
+   float det2=noise(cuv*10.5+w*2.2);
+   float shape=c+(det-0.375)*0.42+(det2-0.5)*0.06;
+#endif
+   float dens=smoothstep(0.515,0.605,shape)*smoothstep(0.065,0.23,h);
+   vec2 sdir=normalize(uSunDir.xz+vec2(1e-5))*0.10;
+   float cs=(fbm2(cuv*0.72+sdir+w*1.15)-0.375)*1.15;
+   float lit=clamp(0.57+((c-0.47)-cs)*4.6+(det-0.375)*0.42+pow(sd,2.0)*0.16,0.0,1.0);
    vec3 ccol=mix(uCloudShade,uCloudLit,lit);
-   col=mix(col,ccol,dens*0.88);
+   ccol+=uSunCol*pow(sd,12.0)*0.26*smoothstep(0.44,0.62,shape);
+   ccol=mix(uHorizon,ccol,smoothstep(0.065,0.23,h));
+   col=mix(col,ccol,dens*0.95);
+#ifndef LOW
+   // thin stretched cirrus streaks high overhead
+   vec2 wuv=vec2(cuv.x*1.15+cuv.y*0.42,cuv.y*0.32-cuv.x*0.16)+vec2(12.0,4.0)+uTime*vec2(0.004,0.0015);
+   float wisp=smoothstep(0.60,0.86,fbm2(vec2(wuv.x*1.5,wuv.y*3.0)));
+   wisp*=smoothstep(0.16,0.42,h)*0.28;
+   col=mix(col,mix(uCloudShade,uCloudLit,0.80)+uSunCol*0.05,wisp);
+#endif
   }
   gl_FragColor=vec4(col,1.0);
   #include <colorspace_fragment>
@@ -500,13 +529,13 @@ const groundRoughTex=roughTexFromFn(isMobile?128:256,isMobile?128:256,(x,y,w,h)=
 // Procedural tiling water normals used by both the ocean Water and the flowing river shader.
 function makeWaterNormalTexture(){
  const S=256,h=new Float32Array(S*S);
- const waves=[[3,1,1.0,.3],[2,-4,.8,1.7],[5,3,.55,4.1],[-4,6,.45,2.2],[9,2,.3,5.3],[7,-8,.25,.9],[13,11,.18,3.7],[-11,14,.15,1.2]];
+ const waves=[[5,2,.55,.3],[4,-7,.45,1.7],[9,3,.36,4.1],[-7,11,.30,2.2],[15,4,.22,5.3],[11,-13,.18,.9],[21,17,.12,3.7],[-19,23,.10,1.2]];
  for(let y=0;y<S;y++)for(let x=0;x<S;x++){let v=0;for(const [kx,ky,a,ph] of waves)v+=a*Math.sin(2*Math.PI*(kx*x+ky*y)/S+ph);h[y*S+x]=v;}
  return canvasTex(S,S,(ctx)=>{
   const img=ctx.createImageData(S,S);
   for(let y=0;y<S;y++)for(let x=0;x<S;x++){
    const hl=h[y*S+(x+S-1)%S],hr=h[y*S+(x+1)%S],hd=h[((y+S-1)%S)*S+x],hu=h[((y+1)%S)*S+x];
-   let nx=(hl-hr)*1.6,ny=(hd-hu)*1.6,nz=1;const l=Math.hypot(nx,ny,nz);nx/=l;ny/=l;nz/=l;
+   let nx=(hl-hr)*2.2,ny=(hd-hu)*2.2,nz=1;const l=Math.hypot(nx,ny,nz);nx/=l;ny/=l;nz/=l;
    const i=(y*S+x)*4;img.data[i]=(nx*.5+.5)*255;img.data[i+1]=(ny*.5+.5)*255;img.data[i+2]=(nz*.5+.5)*255;img.data[i+3]=255;
   }
   ctx.putImageData(img,0,0);
@@ -514,10 +543,10 @@ function makeWaterNormalTexture(){
 }
 
 const COL_BED=new THREE.Color(0x4c5a4a),COL_WET=new THREE.Color(0xc8b186),COL_SAND=new THREE.Color(0xe0cc9c),
- COL_GRASS_A=new THREE.Color(0x93a854),COL_GRASS_B=new THREE.Color(0x4c7138),COL_GRASS_C=new THREE.Color(0xa7a35f),
+ COL_GRASS_A=new THREE.Color(0x88a04f),COL_GRASS_B=new THREE.Color(0x4c7138),COL_GRASS_C=new THREE.Color(0x9aa05b),
  COL_ROCK_A=new THREE.Color(0x9a927c),COL_ROCK_B=new THREE.Color(0x716c5e),COL_PEBBLE=new THREE.Color(0xa89776),COL_T=new THREE.Color(),COL_T2=new THREE.Color();
 // Warm beach sand is baked over the green ground detail texture, so its vertex colour is lifted above white.
-const COL_BEACH_DRY=new THREE.Color().setRGB(2.9,1.95,1.22),COL_BEACH_WET=new THREE.Color().setRGB(1.5,1.06,.72);
+const COL_BEACH_DRY=new THREE.Color().setRGB(2.28,1.98,1.62),COL_BEACH_WET=new THREE.Color().setRGB(1.38,1.14,.88);
 // Shared by terrain colouring and surface physics so the sand you see is the sand the tyres feel.
 function islandBeachAmount(x,z,h){
  const r=Math.sqrt((x/islandRx)**2+(z/islandRz)**2);
@@ -536,9 +565,9 @@ const islandRoot=new THREE.Group();islandRoot.name='island-world';scene.add(isla
 const waterNormals=makeWaterNormalTexture();
 const water=new Water(new THREE.PlaneGeometry(2600,2600),{
  textureWidth:isMobile?256:512,textureHeight:isMobile?256:512,waterNormals,
- sunDirection:SUN_DIR.clone(),sunColor:0xfff2d8,waterColor:0x1a5772,distortionScale:2.4,fog:true,alpha:.95
+ sunDirection:SUN_DIR.clone(),sunColor:0xfff2d8,waterColor:0x0f5275,distortionScale:0.9,fog:true,alpha:.96
 });
-water.rotation.x=-Math.PI/2;water.position.y=seaLevel-.06;water.material.uniforms.size.value=2.4;scene.add(water);
+water.rotation.x=-Math.PI/2;water.position.y=seaLevel-.06;water.material.uniforms.size.value=5.5;scene.add(water);
 
 // ===== Flowing river surface (custom water shader with ripples, fresnel sky reflection, sun glints & shoreline foam) =====
 const riverUniforms={
@@ -546,7 +575,7 @@ const riverUniforms={
  // sky reflection uses the same zenith / mid / horizon colours as the sky dome so water & glass agree
  uZenith:{value:skyUniforms.uZenith.value.clone()},uMid:{value:skyUniforms.uMid.value.clone()},uHorizon:{value:skyUniforms.uHorizon.value.clone()},
  uDeep:{value:new THREE.Color(0x0a3950)},uShallow:{value:new THREE.Color(0x1f748e)},
- uFoam:{value:new THREE.Color(0xeef6f7)},uFogColor:{value:new THREE.Color(FOG_COLOR)},uFogDensity:{value:.00058}
+ uFoam:{value:new THREE.Color(0xeef6f7)},uFogColor:{value:new THREE.Color(FOG_COLOR)},uFogDensity:{value:.00050}
 };
 const riverWaterMat=new THREE.ShaderMaterial({
  uniforms:riverUniforms,
@@ -763,11 +792,11 @@ function surfaceInfo(x,z,refY){return activeMapId==='la'&&LA?LA.surfaceInfo(x,z,
 
 function makeRoadTexture(){
  const t=canvasTex(256,512,(g,w,h)=>{
-  paintAggregateBase(g,w,h,[60,64,67],15,4471);
+  paintAggregateBase(g,w,h,[84,88,92],15,4471);
   const rng=seeded(4471);
   for(const cx of [w*.27,w*.73]){const gr=g.createLinearGradient(cx-28,0,cx+28,0);gr.addColorStop(0,'rgba(18,20,22,0)');gr.addColorStop(.5,'rgba(18,20,22,.22)');gr.addColorStop(1,'rgba(18,20,22,0)');g.fillStyle=gr;g.fillRect(cx-28,0,56,h);}
-  g.strokeStyle='rgba(22,24,25,.4)';g.lineWidth=1;
-  for(let i=0;i<8;i++){g.beginPath();let x=rng()*w,y=rng()*h;g.moveTo(x,y);for(let k=0;k<5;k++){x+=(rng()-.5)*28;y+=rng()*22;g.lineTo(x,y);}g.stroke();}
+  g.strokeStyle='rgba(22,24,25,.27)';g.lineWidth=.9;
+  for(let i=0;i<5;i++){g.beginPath();let x=rng()*w,y=rng()*h;g.moveTo(x,y);for(let k=0;k<4;k++){x+=(rng()-.5)*26;y+=rng()*26;g.lineTo(x,y);}g.stroke();}
   g.fillStyle='rgba(224,220,204,.86)';g.fillRect(w*.05,0,w*.028,h);g.fillRect(w*.922,0,w*.028,h);
   g.fillStyle='rgba(235,224,190,.92)';
   g.fillRect(w*.486,26,w*.028,112);g.fillRect(w*.486,282,w*.028,112);
@@ -790,12 +819,13 @@ islandAsphaltN.wrapS=THREE.ClampToEdgeWrapping;islandAsphaltN.anisotropy=Math.mi
 const islandAsphaltR=roughTexFromFn(isMobile?64:128,isMobile?64:128,(x,y,w,h)=>{
  const u=(x+.5)/w,v=(y+.5)/h;
  const n=tileFbm(u,v,9,2.3,3),patch=tileNoise(u,v,3,6.1);
- // wheel tracks are polished slightly smoother than the grainy paved shoulders
+ // wheel tracks are polished slightly smoother than the grainy paved shoulders, but tarmac stays
+ // a satin dielectric instead of a wet mirror so details read under strong sun
  const track=Math.min(Math.abs(u-.27),Math.abs(u-.73));
- return .83+(n-.5)*.15-(patch>.64?.07:0)-(track<.075?.07:0);
+ return .90+(n-.5)*.10-(patch>.64?.04:0)-(track<.075?.04:0);
 });
 islandAsphaltR.wrapS=THREE.ClampToEdgeWrapping;
-const roadMat=new THREE.MeshStandardMaterial({map:makeRoadTexture(),normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:islandAsphaltR,roughness:1,metalness:.04,envMapIntensity:.42});
+const roadMat=new THREE.MeshStandardMaterial({map:makeRoadTexture(),normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.86,.86),roughnessMap:islandAsphaltR,roughness:1,metalness:.03,envMapIntensity:.28});
 {
  const pos=[],uv=[],idx=[];let acc=0;const hw=roadWidth/2;
  for(let i=0;i<=ROAD_N;i++){
@@ -1061,7 +1091,7 @@ function addPalm(x,z,opts={}){
 // ===== City ground textures =====
 function makeStreetTexture(){
  const t=canvasTex(256,256,(g,w,h)=>{
-  paintAggregateBase(g,w,h,[58,62,65],14,7719);
+  paintAggregateBase(g,w,h,[80,84,88],14,7719);
   const rng=seeded(7719);
   // wheel-track polish (slightly darker, smoother bands in each lane)
   for(const cx of [w*.14,w*.38,w*.62,w*.86]){
@@ -1088,7 +1118,7 @@ function makeStreetTexture(){
 }
 function makeIntersectionTexture(){
  return canvasTex(256,256,(g,w,h)=>{
-  paintAggregateBase(g,w,h,[58,62,65],14,9931);
+  paintAggregateBase(g,w,h,[80,84,88],14,9931);
   const rng=seeded(9931);
   g.fillStyle='rgba(230,228,216,.84)';
   for(let x=22;x<w-24;x+=21){g.fillRect(x,9,11,29);g.fillRect(x,h-38,11,29);}
@@ -1100,7 +1130,7 @@ function makeIntersectionTexture(){
 }
 function makeSimpleAsphalt(){
  return canvasTex(128,128,(g,w,h)=>{
-  paintAggregateBase(g,w,h,[58,62,65],13,3371);
+  paintAggregateBase(g,w,h,[80,84,88],13,3371);
  });
 }
 function makeSidewalkTexture(){
@@ -1156,9 +1186,9 @@ const islandRoofR=roughTexFromFn(isMobile?64:128,isMobile?64:128,(x,y,w,h)=>{
  return .88+(tileFbm(u/4,v/4,11,4.3,3)-.5)*.15;
 });
 const streetTex=makeStreetTexture(),intersectionTex=makeIntersectionTexture(),asphaltTex=makeSimpleAsphalt(),sidewalkTex=makeSidewalkTexture(),roofTex=makeRoofTexture();
-const streetMat=new THREE.MeshStandardMaterial({map:streetTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:islandAsphaltR,roughness:1,metalness:.05,envMapIntensity:.46});streetMat.name='city-street';
-const intersectionMat=new THREE.MeshStandardMaterial({map:intersectionTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:islandAsphaltR,roughness:1,metalness:.05,envMapIntensity:.46});intersectionMat.name='city-intersection';
-const asphaltMat=new THREE.MeshStandardMaterial({map:asphaltTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.72,.72),roughnessMap:islandAsphaltR,roughness:1,metalness:.04,envMapIntensity:.42});asphaltMat.name='city-patch';
+const streetMat=new THREE.MeshStandardMaterial({map:streetTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.86,.86),roughnessMap:islandAsphaltR,roughness:1,metalness:.03,envMapIntensity:.30});streetMat.name='city-street';
+const intersectionMat=new THREE.MeshStandardMaterial({map:intersectionTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.86,.86),roughnessMap:islandAsphaltR,roughness:1,metalness:.03,envMapIntensity:.30});intersectionMat.name='city-intersection';
+const asphaltMat=new THREE.MeshStandardMaterial({map:asphaltTex,normalMap:islandAsphaltN,normalScale:new THREE.Vector2(.86,.86),roughnessMap:islandAsphaltR,roughness:1,metalness:.03,envMapIntensity:.28});asphaltMat.name='city-patch';
 const sidewalkMat=new THREE.MeshStandardMaterial({map:sidewalkTex,normalMap:islandSidewalkN,normalScale:new THREE.Vector2(.86,.86),roughnessMap:islandSidewalkR,roughness:1,metalness:0,envMapIntensity:.3});sidewalkMat.name='sidewalk';
 const roofMat=new THREE.MeshStandardMaterial({map:roofTex,normalMap:islandRoofN,normalScale:new THREE.Vector2(.86,.86),roughnessMap:islandRoofR,roughness:1,metalness:.06,envMapIntensity:.35});roofMat.name='roof';
 roofTex.anisotropy=Math.min(8,MAX_ANISO);sidewalkTex.anisotropy=Math.min(8,MAX_ANISO);
@@ -3218,7 +3248,7 @@ bakeStatic();
 
 // ===== Vehicle: realistic sports coupe (smooth lofted body, flush greenhouse, detailed alloys & lighting) =====
 const carPaintColors=[0x9e241c,0x17365f,0xc9ccd0,0x14171b,0x8f6f42,0x143c2f];
-const carPaintMats=carPaintColors.map((color,i)=>{const m=new THREE.MeshPhysicalMaterial({color,metalness:.72,roughness:.29,clearcoat:1,clearcoatRoughness:.028,envMapIntensity:1.5,reflectivity:.9,normalMap:DETAIL_N.paint,normalScale:new THREE.Vector2(.13,.13),clearcoatNormalMap:DETAIL_N.paint,clearcoatNormalScale:new THREE.Vector2(.08,.08)});m.name='car-paint-'+i;return m;});
+const carPaintMats=carPaintColors.map((color,i)=>{const m=new THREE.MeshPhysicalMaterial({color,metalness:.62,roughness:.31,clearcoat:1,clearcoatRoughness:.03,envMapIntensity:1.25,reflectivity:.9,normalMap:DETAIL_N.paint,normalScale:new THREE.Vector2(.13,.13),clearcoatNormalMap:DETAIL_N.paint,clearcoatNormalScale:new THREE.Vector2(.08,.08)});m.name='car-paint-'+i;return m;});
 let paintIdx=0,carPaint=carPaintMats[0];
 // real tinted automotive glass: dark dielectric base (not metal), crisp clearcoat reflections,
 // slight transparency so the cabin interior reads through the side/rear glass instead of a mirror blob
@@ -5653,7 +5683,7 @@ const MAP_UI={
   enterAria:'العودة إلى جزيرة السكون'
  }
 };
-const ISLAND_ATMOS={zenith:0x1e5fb8,mid:0x5f9ddd,horizon:0xd3e5f2,ground:0x9dbbd0,sunCol:0xfff4d9,fog:FOG_COLOR,fogDensity:.00058,exposure:1.08,water:0x1a5772,distortion:2.4};
+const ISLAND_ATMOS={zenith:0x1a5fbe,mid:0x4c8cd8,horizon:0xd4e6f4,ground:0x8fb4ce,sunCol:0xfff0cd,fog:FOG_COLOR,fogDensity:.00050,exposure:1.05,water:0x0f5275,distortion:0.9};
 const mapBtnEl=document.querySelector('#mapBtn'),mapBtnLabelEl=document.querySelector('#mapBtnLabel');
 const enterMapBtnEl=document.querySelector('#enterMapBtn'),enterMapLabelEl=document.querySelector('#enterMapLabel'),enterMapSubEl=document.querySelector('#enterMapSub');
 const mapLoadingEl=document.querySelector('#mapLoading'),mapLoadingTitleEl=document.querySelector('#mapLoadingTitle'),mapLoadingSubEl=document.querySelector('#mapLoadingSub');
@@ -5714,20 +5744,20 @@ function applyLighting(force=false){
  lerpColHex(skyUniforms.uGround,a.ground,NIGHT_COL.ground,n);
  lerpColHex(skyUniforms.uSunCol,a.sunCol,NIGHT_COL.sunCol,n);
  lerpColHex(skyUniforms.uCloudLit,0xffffff,NIGHT_COL.cloudLit,n);
- lerpColHex(skyUniforms.uCloudShade,0xa7bccf,NIGHT_COL.cloudShade,n);
+ lerpColHex(skyUniforms.uCloudShade,0x8fa9c4,NIGHT_COL.cloudShade,n);
  _cA.setHex(a.fog);_cB.setHex(NIGHT_COL.fog);scene.fog.color.copy(_cA.lerp(_cB,n));scene.background.copy(scene.fog.color);
  scene.fog.density=a.fogDensity*(1+n*.28);
  // key light, hemisphere, fill, bounce & ambient
- const daySun=3.95,dayHemi=hdriActive?.36:.66,dayAmb=hdriActive?.014:.042,dayFill=hdriActive?.085:.22;
+ const daySun=4.35,dayHemi=hdriActive?.28:.60,dayAmb=hdriActive?.008:.036,dayFill=hdriActive?.060:.20;
  sunLight.intensity=daySun*(1-n)+n*.38;
- _cA.setHex(0xfff0d6);_cB.setHex(0x9bb2e2);sunLight.color.copy(_cA.lerp(_cB,n));
+ _cA.setHex(0xfff1d6);_cB.setHex(0x9bb2e2);sunLight.color.copy(_cA.lerp(_cB,n));
  hemi.intensity=dayHemi*(1-n)+n*.42;
  _cA.setHex(0xa3c8ef);_cB.setHex(0x4a6194);hemi.color.copy(_cA.lerp(_cB,n));
  _cA.setHex(0x7d765f);_cB.setHex(0x242b42);hemi.groundColor.copy(_cA.lerp(_cB,n));
  ambient.intensity=dayAmb*(1-n)+n*.11;
  fillLight.intensity=dayFill*(1-n)+n*.18;
  _cA.setHex(0xa8ccf2);_cB.setHex(0x4b62a0);fillLight.color.copy(_cA.lerp(_cB,n));
- bounceLight.intensity=(hdriActive?.16:.19)*(1-n)+n*.03;
+ bounceLight.intensity=(hdriActive?.14:.18)*(1-n)+n*.03;
  _cA.setHex(0xd6c19a);_cB.setHex(0x2a3350);bounceLight.color.copy(_cA.lerp(_cB,n));
  const exposure=a.exposure*(1+n*.24);
  renderer.toneMappingExposure=exposure;

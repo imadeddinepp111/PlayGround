@@ -122,6 +122,10 @@ uniform float uFade;
 uniform float uVignette;
 uniform float uGrain;
 uniform float uChroma;
+uniform float uSharpen;
+uniform float uSSAO;
+uniform vec2 uSunScreen;
+uniform float uSunGlare;
 uniform vec3 uShadowTint;
 uniform vec3 uHighlightTint;
 
@@ -175,6 +179,48 @@ vec3 viewFromDepth(vec2 uvp,float d){
   vec4 p=uInvProj*vec4(uvp*2.0-1.0,d*2.0-1.0,1.0);
   return p.xyz/max(p.w,1e-5);
 }
+#if SSAO_TAPS > 0
+// Compact depth-only screen-space ambient occlusion: darkens contact creases under cars, kerbs,
+// tree trunks, palm crowns and building bases without any extra geometry pass. Uses view-space
+// distance falloff and a depth-discontinuity guard so silhouettes against the sky stay clean.
+float computeSSAO(vec2 uv,float centerD){
+  if(uSSAO<0.001||centerD>130.0) return 1.0;
+  vec3 vp=viewFromDepth(uv,centerD);
+  float dR=texture2D(tDepth,uv+vec2(uTexel.x,0.0)).x;
+  float dU=texture2D(tDepth,uv+vec2(0.0,uTexel.y)).x;
+  if(dR>=0.99999||dU>=0.99999) return 1.0;
+  vec3 vpR=viewFromDepth(uv+vec2(uTexel.x,0.0),dR);
+  vec3 vpU=viewFromDepth(uv+vec2(0.0,uTexel.y),dU);
+  float depthSpan=max(-vp.z,0.5);
+  if(length(vpR-vp)>max(1.4,depthSpan*0.09)||length(vpU-vp)>max(1.4,depthSpan*0.09)) return 1.0;
+  vec3 Nv=normalize(cross(vpR-vp,vpU-vp));
+  if(dot(Nv,vp)>0.0) Nv=-Nv;
+  if(Nv.z<0.12) return 1.0;
+  float ign=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(0.06711056,0.00583715))));
+  float rot=ign*6.2831853;
+  float focal=uProj[1][1]*uResolution.y*0.5;
+  float radiusPx=min(focal*0.95/depthSpan,46.0);
+  float occ=0.0;
+  for(int i=0;i<SSAO_TAPS;i++){
+    float fi=float(i)+0.5;
+    float ang=fi*2.39996323+rot;
+    float rr=sqrt(fi/float(SSAO_TAPS))*radiusPx;
+    vec2 suv=uv+vec2(cos(ang),sin(ang))*rr*uTexel;
+    if(suv.x<0.0||suv.x>1.0||suv.y<0.0||suv.y>1.0) continue;
+    float sd=texture2D(tDepth,suv).x;
+    if(sd>=0.99999) continue;
+    vec3 sp=viewFromDepth(suv,sd);
+    vec3 dv=sp-vp;
+    float dl=length(dv);
+    if(dl<0.045||dl>1.75) continue;
+    float nd=dot(dv,Nv);
+    float nearW=1.0-smoothstep(0.65,1.75,dl);
+    occ+=clamp((nd-0.035)/0.34,0.0,1.0)*nearW;
+  }
+  float ao=1.0-clamp(occ/float(SSAO_TAPS)*uSSAO*2.05,0.0,0.62);
+  return mix(1.0,ao,1.0-smoothstep(95.0,130.0,centerD));
+}
+#endif
 // Lightweight depth-driven SSR for up-facing surfaces (roads, roofs, bonnets and water).
 // It starts from the reconstructed world normal, marches the reflection ray in screen space
 // and fades out toward the edges so it layers cleanly over HDRI / local-probe reflections.
@@ -200,8 +246,8 @@ vec4 traceSSR(vec2 uv,float centerD,float aspect){
   float NoV=clamp(dot(Nw,V),0.0,1.0);
   vec3 R=reflect(-V,Nw);
   if(R.y<0.015) return vec4(0.0);
-  float fresnel=0.045+0.955*pow(1.0-NoV,4.0);
-  float stepLen=max(0.42,linD*0.032);
+  float fresnel=0.025+0.46*pow(1.0-NoV,4.6);
+  float stepLen=max(0.34,linD*0.028);
   vec3 rayPos=wp+Nw*0.07+R*0.10;
   vec3 hitCol=vec3(0.0);
   float hitW=0.0;
@@ -217,7 +263,7 @@ vec4 traceSSR(vec2 uv,float centerD,float aspect){
     if(sd>1000.0) continue;
     float rd=-vp4.z;
     float diff=rd-sd;
-    float thick=max(0.85,rd*0.08+stepLen*1.6);
+    float thick=max(0.55,rd*0.052+stepLen*1.25);
     if(diff>0.07&&diff<thick){
       vec3 sc=min(texture2D(tScene,suv).rgb,vec3(5.5));
       float edge=smoothstep(0.0,0.085,min(min(suv.x,1.0-suv.x),min(suv.y,1.0-suv.y)));
@@ -227,7 +273,7 @@ vec4 traceSSR(vec2 uv,float centerD,float aspect){
     }
   }
   if(hitW<0.001) return vec4(0.0);
-  float distFade=1.0-smoothstep(52.0,92.0,linD);
+  float distFade=1.0-smoothstep(44.0,82.0,linD);
   // Roughness proxy: flat glossy tarmac / paint has little local contrast, while grass, trees and
   // clutter carry strong high-frequency luminance detail. Organic surfaces therefore receive only a
   // faint grazing sheen instead of a mirror-like wash, keeping their texture crisp.
@@ -241,7 +287,10 @@ vec4 traceSSR(vec2 uv,float centerD,float aspect){
   // green-dominant receivers (lawns, meadows, hedges) are matte dielectrics, not wet tarmac
   float greenish=clamp((cC.g-max(cC.r,cC.b))/max(lumaC,0.05)*2.6,0.0,1.0);
   float smoothMask=(1.0-smoothstep(0.16,0.7,detail)*0.94)*(1.0-greenish*0.95);
-  float weight=clamp(fresnel*upMask*uSSR*hitW*distFade*smoothMask,0.0,0.68);
+  // dry tarmac is a rough dielectric: keep only a trace of SSR on dark surfaces so streets read
+  // sunlit and matte, while glossy paint, glass and water still pick up crisp reflections
+  smoothMask*=mix(0.22,1.0,smoothstep(0.055,0.16,lumaC));
+  float weight=clamp(fresnel*upMask*uSSR*hitW*distFade*smoothMask,0.0,0.30);
   return vec4(hitCol,weight);
 }
 void main(){
@@ -252,6 +301,15 @@ void main(){
   // lens chromatic aberration, strongest toward the corners and opening up with speed
   vec2 caOff=centered*r2*(uChroma+uSpeedBlur*0.0125);
   vec3 sharp=sampleSceneCA(uv,caOff);
+#if SHARPEN > 0
+  if(uSharpen>0.001){
+    vec2 px=uTexel*1.05;
+    vec3 n=texture2D(tScene,uv+vec2(px.x,0.0)).rgb+texture2D(tScene,uv-vec2(px.x,0.0)).rgb
+          +texture2D(tScene,uv+vec2(0.0,px.y)).rgb+texture2D(tScene,uv-vec2(0.0,px.y)).rgb;
+    vec3 detail=clamp(sharp-n*0.25,vec3(-0.30),vec3(0.30));
+    sharp=sharp+detail*uSharpen;
+  }
+#endif
 
   // ---- subtle far-field lens feathering: only the extreme horizon softens, the city & hills stay crisp ----
   float centerD=linDepth(texture2D(tDepth,uv).x);
@@ -280,8 +338,32 @@ void main(){
 #if SSR_STEPS > 0
   {
     vec4 ssr=traceSSR(uv,centerD,aspect);
-    // blend a fraction of the base radiance toward the reflected colour so it reads as a controlled sheen
-    col=mix(col,ssr.rgb,ssr.a*0.78);
+    // controlled sheen over the base radiance: road paint and roof tiles stay readable under the reflection
+    col=mix(col,ssr.rgb,ssr.a*0.55);
+  }
+#endif
+#if SSAO_TAPS > 0
+  col*=computeSSAO(uv,centerD);
+#endif
+#if SUN_GLARE > 0
+  // soft photographic sun glare + a faint horizontal anamorphic streak, occluded by real depth
+  if(uSunGlare>0.001){
+    float vis=0.0;
+    vec2 st=uTexel*(uResolution.y*0.010);
+    vis+=step(0.99990,texture2D(tDepth,uSunScreen).x)*0.40;
+    vis+=step(0.99990,texture2D(tDepth,uSunScreen+vec2(st.x,0.0)).x)*0.15;
+    vis+=step(0.99990,texture2D(tDepth,uSunScreen-vec2(st.x,0.0)).x)*0.15;
+    vis+=step(0.99990,texture2D(tDepth,uSunScreen+vec2(0.0,st.y)).x)*0.15;
+    vis+=step(0.99990,texture2D(tDepth,uSunScreen-vec2(0.0,st.y)).x)*0.15;
+    if(vis>0.001){
+      vec2 gd=uv-uSunScreen;
+      gd.x*=aspect;
+      float d=length(gd);
+      float core=exp(-d*d*300.0);
+      float halo=exp(-d*12.0)*0.26+exp(-d*3.4)*0.05;
+      float streak=exp(-abs(gd.y)*110.0)*exp(-abs(gd.x)*2.6)*0.20;
+      col+=vec3(1.0,0.86,0.67)*(core*0.55+halo*0.24+streak*0.14)*uSunGlare*vis;
+    }
   }
 #endif
 
@@ -360,26 +442,26 @@ void main(){
 // Per-map grading presets. Exposure multiplies the atmosphere exposure.
 const GRADES = {
   island: {
-    exposure: 1.04, temp: 0.032, tint: -0.004,
-    contrast: 1.115, saturation: 1.14, vibrance: 0.30,
-    lift: 0.022, fade: 0.012,
-    shadowTint: [-0.016, 0.008, 0.034], highlightTint: [0.036, 0.018, -0.012],
-    highlightDesat: 0.08,
-    bloom: 0.60, bloomThreshold: 0.88, bloomKnee: 0.58, nightBloom: 0.90, nightThreshold: 0.20,
-    vignette: 0.28, grain: 0.009, chroma: 0.0010,
-    dof: 1.0, focusRange: 11.0, ssr: 0.58
+    exposure: 1.03, temp: 0.020, tint: -0.004,
+    contrast: 1.185, saturation: 1.10, vibrance: 0.34,
+    lift: 0.012, fade: 0.006,
+    shadowTint: [-0.026, 0.006, 0.050], highlightTint: [0.040, 0.021, -0.012],
+    highlightDesat: 0.17,
+    bloom: 0.56, bloomThreshold: 0.94, bloomKnee: 0.56, nightBloom: 0.95, nightThreshold: 0.18,
+    vignette: 0.25, grain: 0.0075, chroma: 0.0010,
+    dof: 1.0, focusRange: 12.5, ssr: 0.62, ssao: 0.52
   },
   la: {
-    // sun-drenched, photoreal LA look: cleaner daylight balance, lifted cool shadows, richer
-    // controlled colour and wide sun / neon halation without clipping bright facades & signs
-    exposure: 1.05, temp: 0.036, tint: -0.002,
-    contrast: 1.12, saturation: 1.11, vibrance: 0.34,
-    lift: 0.018, fade: 0.006,
-    shadowTint: [-0.022, 0.006, 0.046], highlightTint: [0.030, 0.016, -0.008],
-    highlightDesat: 0.20,
-    bloom: 0.60, bloomThreshold: 0.86, bloomKnee: 0.58, nightBloom: 0.72, nightThreshold: 0.16,
-    vignette: 0.24, grain: 0.007, chroma: 0.0009,
-    dof: 1.0, focusRange: 12.0, ssr: 0.64
+    // sun-drenched, photoreal LA look: clean warm daylight, deep cerulean sky, cool lifted shadows,
+    // confident colour and wide sun / neon halation without clipping bright facades & signs
+    exposure: 1.04, temp: 0.024, tint: -0.002,
+    contrast: 1.19, saturation: 1.10, vibrance: 0.38,
+    lift: 0.012, fade: 0.004,
+    shadowTint: [-0.029, 0.004, 0.052], highlightTint: [0.036, 0.019, -0.010],
+    highlightDesat: 0.24,
+    bloom: 0.56, bloomThreshold: 0.92, bloomKnee: 0.56, nightBloom: 0.85, nightThreshold: 0.15,
+    vignette: 0.22, grain: 0.0065, chroma: 0.0009,
+    dof: 1.0, focusRange: 13.5, ssr: 0.68, ssao: 0.58
   }
 };
 
@@ -412,7 +494,7 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
   });
   const compositeMat = new THREE.ShaderMaterial({
     ...baseMatOpts, vertexShader: VERT, fragmentShader: COMPOSITE_FRAG,
-    defines: { TAPS: isMobile ? 6 : 12, SSR_STEPS: isMobile ? 0 : 12, BLOOM_LEVELS: bloomMipCount, SPEED_TAPS: isMobile ? 5 : 8 },
+    defines: { TAPS: isMobile ? 6 : 12, SSR_STEPS: isMobile ? 0 : 12, BLOOM_LEVELS: bloomMipCount, SPEED_TAPS: isMobile ? 5 : 8, SSAO_TAPS: isMobile ? 0 : 10, SUN_GLARE: isMobile ? 0 : 1, SHARPEN: isMobile ? 0 : 1 },
     uniforms: {
       tScene: { value: null }, tDepth: { value: null },
       tBloom0: { value: null }, tBloom1: { value: null }, tBloom2: { value: null }, tBloom3: { value: null },
@@ -434,6 +516,8 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
       uHighlightDesat: { value: 0.08 },
       uLift: { value: 0.02 }, uFade: { value: 0.01 },
       uVignette: { value: 0.27 }, uGrain: { value: 0.022 }, uChroma: { value: 0.002 },
+      uSharpen: { value: 0.16 }, uSSAO: { value: isMobile ? 0 : 0.52 },
+      uSunScreen: { value: new THREE.Vector2(-1, -1) }, uSunGlare: { value: 0 },
       uShadowTint: { value: new THREE.Vector3(-0.014, 0.008, 0.03) },
       uHighlightTint: { value: new THREE.Vector3(0.03, 0.016, -0.01) }
     }
@@ -480,6 +564,11 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
   let gradeName = 'island';
   let gradeExposure = 1.0;
   let gradeNight = 0.0;
+  const _sunDir = new THREE.Vector3(0.684, 0.470, 0.558).normalize();
+  const _sunV = new THREE.Vector3(), _sunP = new THREE.Vector3();
+  function setSun(v) {
+    if (v && typeof v.x === 'number') _sunDir.set(v.x, v.y, v.z).normalize();
+  }
 
   function applyGradeUniforms() {
     const g = GRADES[gradeName] || GRADES.island;
@@ -496,6 +585,8 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     u.uVignette.value = g.vignette * (1 + n * 0.16); u.uGrain.value = g.grain * (1 - n * 0.22); u.uChroma.value = g.chroma;
     u.uDof.value = g.dof; u.uFocusRange.value = g.focusRange * (1 + n * 0.12);
     u.uSSR.value = isMobile ? 0.0 : (g.ssr || 0);
+    u.uSSAO.value = isMobile ? 0.0 : (g.ssao || 0);
+    u.uSharpen.value = isMobile ? 0.0 : 0.16;
     brightMat.uniforms.uThreshold.value = g.bloomThreshold * (1 - n * (g.nightThreshold ?? 0.20));
     brightMat.uniforms.uKnee.value = g.bloomKnee;
   }
@@ -557,6 +648,17 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
     u.uInvProj.value.copy(camera.projectionMatrixInverse);
     u.uCamWorld.value.copy(camera.matrixWorld);
     u.uView.value.copy(camera.matrixWorldInverse);
+    // project the sun into screen space for the subtle photographic glare pass
+    _sunV.copy(_sunDir).transformDirection(camera.matrixWorldInverse);
+    if (_sunV.z < -0.05) {
+      _sunP.copy(camera.position).addScaledVector(_sunDir, 600).project(camera);
+      const ex = Math.abs(_sunP.x), ey = Math.abs(_sunP.y);
+      const edge = Math.max(ex, ey);
+      u.uSunScreen.value.set(_sunP.x * 0.5 + 0.5, _sunP.y * 0.5 + 0.5);
+      u.uSunGlare.value = Math.max(0, 1 - Math.max(0, (edge - 0.92) / 0.35));
+    } else {
+      u.uSunGlare.value = 0;
+    }
 
     // 2) bright pass + 3-level blur pyramid (half → quarter → eighth resolution)
     brightMat.uniforms.tDiffuse.value = sceneRT.texture;
@@ -621,7 +723,7 @@ export function createPostFX(renderer, { isMobile=false, width=1, height=1, pixe
 
   // release the HDR target if the GL context is lost (three will re-init on restore)
   return {
-    render, setSize, setGrade, setEnabled,
+    render, setSize, setGrade, setEnabled, setSun,
     get enabled() { return enabled; },
     get grade() { return gradeName; },
     get hdr() { return hdrOK; },
