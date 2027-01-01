@@ -3241,7 +3241,7 @@ export function buildLosAngelesWorld(ctx){
  }
  // Curved, V-folded palm frond strip built from a lightweight grid (replaces 4-sided cones).
  function palmFrondGeo(len,wid){
-  const segL=lowSpec?3:4,segW=2,pos=[],uv=[],idx=[];
+  const segL=lowSpec?4:5,segW=2,pos=[],uv=[],idx=[];
   for(let i=0;i<=segL;i++){
    const t=i/segL,x=t*len;
    const arch=Math.sin(t*1.85)*len*.16-t*t*len*.44;
@@ -3307,7 +3307,7 @@ export function buildLosAngelesWorld(ctx){
    const u0=i/segs,u1=(i+1)/segs;
    const ax=x+lx*lean*u0*u0,az=z+lz*lean*u0*u0;
    const bx=x+lx*lean*u1*u1,bz=z+lz*lean*u1*u1;
-   tubeBetween('wood',ax,gy+h*u0,az,bx,gy+h*u1,bz,(.215-.048*i)*scale,i%2?0x8a6f4d:0x7c6343,lowSpec?6:9);
+   tubeBetween('wood',ax,gy+h*u0,az,bx,gy+h*u1,bz,(.215-.048*i)*scale,i%2?0x8a6f4d:0x7c6343,lowSpec?8:11);
   }
   const tx2=x+lx*lean,tz2=z+lz*lean,ty=gy+h;
   // crown bulb where the fronds converge

@@ -13,12 +13,14 @@ const isMobile=innerWidth<=700||innerHeight<=540||(coarsePointer&&Math.min(inner
 // Three's stock PCF uses one fixed kernel width for every shadow, so a wing mirror gets the same blur
 // as a 40-storey tower. Replace just the PCF branch of the shared shadow chunk with a compact blocker
 // search + distance-scaled PCF disc: contact edges stay tight while silhouettes soften with occluder
-// distance. Phones keep the lighter stock 17-tap PCF path, and any chunk mismatch falls back safely.
-function installSoftShadowChunk(){
+// distance. Phones run a reduced-tap PCSS kernel instead of the stock 17-tap PCF, and any chunk mismatch falls back safely.
+function installSoftShadowChunk(lowPower=false){
  const chunk=THREE.ShaderChunk.shadowmap_pars_fragment;
  const a=chunk.indexOf('#if defined( SHADOWMAP_TYPE_PCF )');
  const b=chunk.indexOf('#elif defined( SHADOWMAP_TYPE_PCF_SOFT )',a);
  if(a<0||b<=a)return false;
+ // Phones use a lighter PCSS kernel (8 blocker + 12 filter taps = 20 taps, close to stock PCF cost).
+ const bS=lowPower?8:14,pS=lowPower?12:24;
  const pcss=`#if defined( SHADOWMAP_TYPE_PCF )
 			vec2 texelSize = vec2( 1.0 ) / shadowMapSize;
 			float maxRadius = shadowRadius;
@@ -27,9 +29,9 @@ function installSoftShadowChunk(){
 			float ign = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );
 			float blockerSum = 0.0;
 			float blockerCount = 0.0;
-			for ( int i = 0; i < 14; i ++ ) {
+			for ( int i = 0; i < ${bS}; i ++ ) {
 				float fi = float( i ) + 0.5;
-				float r = sqrt( fi / 14.0 ) * maxRadius;
+				float r = sqrt( fi / ${bS}.0 ) * maxRadius;
 				float a = fi * 2.39996323 + ign * 6.2831853;
 				vec2 uv = shadowCoord.xy + vec2( cos( a ), sin( a ) ) * r * texelSize;
 				float d = unpackRGBAToDepth( texture2D( shadowMap, uv ) );
@@ -42,14 +44,14 @@ function installSoftShadowChunk(){
 				// The shadow frustum spans ~1000 world units: ~7.5 m of occluder height reaches full softness.
 				float penumbra = clamp( 0.72 + blockerDist * 7600.0, 0.72, maxRadius );
 				float lit = 0.0;
-				for ( int i = 0; i < 24; i ++ ) {
+				for ( int i = 0; i < ${pS}; i ++ ) {
 					float fi = float( i ) + 0.5;
-					float r = sqrt( fi / 24.0 ) * penumbra;
+					float r = sqrt( fi / ${pS}.0 ) * penumbra;
 					float a = fi * 2.39996323 + 0.9 + ign * 6.2831853;
 					vec2 uv = shadowCoord.xy + vec2( cos( a ), sin( a ) ) * r * texelSize;
 					lit += texture2DCompare( shadowMap, uv, shadowCoord.z );
 				}
-				shadow = lit / 24.0;
+				shadow = lit / ${pS}.0;
 			}
 			// Softly fade shadows out toward the border of the shadow map so the moving frustum
 			// never shows a hard cut-off line across the road; far shadows dissolve into sunlight.
@@ -60,12 +62,22 @@ function installSoftShadowChunk(){
  THREE.ShaderChunk.shadowmap_pars_fragment=chunk.slice(0,a)+pcss+chunk.slice(b);
  return true;
 }
-const softShadowPCSS=!isMobile&&installSoftShadowChunk();
+const softShadowPCSS=installSoftShadowChunk(isMobile);
 const renderer=new THREE.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'});
-renderer.setPixelRatio(Math.min(devicePixelRatio,1.7));
+// Sharper presentation on phones too: up to 2.25× DPR in portrait / 1.85× landscape, 2× on desktop,
+// with a pixel budget so 4K screens stay smooth.
+function computePixelRatio(){
+ const cap=isMobile?(innerWidth>innerHeight?1.85:2.25):2.0;
+ let pr=Math.min(devicePixelRatio||1,cap);
+ const budget=isMobile?5.2e6:9.2e6;
+ const px=(innerWidth*innerHeight)*pr*pr;
+ if(px>budget)pr*=Math.sqrt(budget/px);
+ return Math.max(1,pr);
+}
+renderer.setPixelRatio(computePixelRatio());
 renderer.setSize(innerWidth,innerHeight);
 renderer.shadowMap.enabled=true;
-// Desktop runs the contact-hardening PCSS chunk installed above; phones keep the 17-tap PCF kernel.
+// Both desktop and phones use the contact-hardening PCSS chunk; phones get the lighter tap count.
 renderer.shadowMap.type=THREE.PCFShadowMap;
 renderer.outputColorSpace=THREE.SRGBColorSpace;
 renderer.toneMapping=THREE.ACESFilmicToneMapping;
@@ -140,8 +152,8 @@ skyDome.scale.setScalar(900);skyDome.renderOrder=-100;skyDome.frustumCulled=fals
 const hemi=new THREE.HemisphereLight(0xa3c8ef,0x7d765f,.76);scene.add(hemi);
 const ambient=new THREE.AmbientLight(0xffffff,.05);scene.add(ambient);
 const sunLight=new THREE.DirectionalLight(0xfff0d6,3.36);sunLight.castShadow=true;
-// Desktop gets a 3K map (≈5.7 cm texels over the 176 m box); phones keep 1K for fill rate.
-const shadowRes=isMobile?1024:(renderer.capabilities.maxTextureSize>=8192?3072:2048);
+// Desktop gets a 3K map (≈5.7 cm texels over the 176 m box); phones get 2K (≈8.6 cm) when supported.
+const shadowRes=isMobile?(renderer.capabilities.maxTextureSize>=4096?2048:1024):(renderer.capabilities.maxTextureSize>=8192?3072:2048);
 const SHADOW_HALF=88,SHADOW_SPAN=SHADOW_HALF*2;
 sunLight.shadow.mapSize.set(shadowRes,shadowRes);
 {
@@ -150,7 +162,7 @@ sunLight.shadow.mapSize.set(shadowRes,shadowRes);
  // PCSS: shadow.radius is the maximum penumbra in shadow texels (~0.38 m on desktop with the 3K map).
  // Tight near-field kernels keep contact edges readable while tall occluders bloom to the full radius.
  sunLight.shadow.bias=-.00014;sunLight.shadow.normalBias=.03;
- sunLight.shadow.radius=isMobile?2.8:6.6;
+ sunLight.shadow.radius=isMobile?(shadowRes>=2048?4.6:3.2):6.6;
 }
 scene.add(sunLight,sunLight.target);
 const SUN_OFFSET=SUN_DIR.clone().multiplyScalar(430);
@@ -1000,7 +1012,7 @@ const palmTrunkMat=new THREE.MeshStandardMaterial({map:palmTrunkTex,normalMap:DE
 palmTrunkMat.name='palm-trunk';
 const coconutMat=new THREE.MeshStandardMaterial({color:0x5a4527,roughness:.85});
 function palmTrunkGeo(height,lean){
- const SEG=isMobile?11:16,RAD=isMobile?7:10,pos=[],uv=[],idx=[];
+ const SEG=isMobile?14:18,RAD=isMobile?9:12,pos=[],uv=[],idx=[];
  for(let i=0;i<=SEG;i++){
   const t=i/SEG,cx=lean*Math.pow(t,1.85),y=height*t,r=.35*(1-.4*t)+.12*Math.pow(1-t,3.5);
   for(let j=0;j<=RAD;j++){const a=j/RAD*Math.PI*2;pos.push(cx+Math.cos(a)*r,y,Math.sin(a)*r);uv.push(j/RAD,t*height*.55);}
@@ -1009,7 +1021,7 @@ function palmTrunkGeo(height,lean){
  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setIndex(idx);geo.computeVertexNormals();return geo;
 }
 const palmFrondGeo=(()=>{
- const L=4.7,W=1.55,segL=isMobile?6:9,segW=2;
+ const L=4.7,W=1.55,segL=isMobile?7:10,segW=2;
  const geo=new THREE.PlaneGeometry(L,W,segL,segW);
  const pos=geo.attributes.position;
  for(let i=0;i<pos.count;i++){
@@ -3318,13 +3330,13 @@ const BODY_KEYS=[
  [-2.33, .54, .435, .778]
 ];
 {
- const bodyStations=stationsFromKeys(BODY_KEYS,isMobile?8:15);
+ const bodyStations=stationsFromKeys(BODY_KEYS,isMobile?10:18);
  // real wheel-well openings cut out of the shell so steered/compressed wheels never slice through the fenders
  const WHEEL_AXLES=[1.42,-1.40];
  const CUT_R=.445,ARCH_CY=.36;
  // High-poly body: the superellipse section is resampled at equal arc length so the flat flanks,
  // fenders and hood get evenly dense quads (clean arch cut-outs, smooth reflections, no long stretched faces).
- const bodyRingN=isMobile?80:144;
+ const bodyRingN=isMobile?96:168;
  let _bodyZ=null,_bodyRing=null;
  const bodyRing=(z,k,ringN)=>{
   const w=crSample(BODY_KEYS,z,1),yb=crSample(BODY_KEYS,z,2),yt=crSample(BODY_KEYS,z,3);
@@ -3621,8 +3633,17 @@ for(const [mat,geos] of carParts){
 // planted tyres, while each corner follows its own patch of terrain for proper suspension travel.
 const wheelRoot=new THREE.Group();carRoot.add(wheelRoot);
 const WHEEL_R=.358;
-const tireProfile=[[.252,-.132],[.286,-.131],[.314,-.122],[.336,-.103],[.350,-.076],[.357,-.046],[.358,-.016],[.358,.016],[.357,.046],[.350,.076],[.336,.103],[.314,.122],[.286,.131],[.252,.132]].map(([r,y])=>new THREE.Vector2(r,y));
-const tireGeoBase=new THREE.LatheGeometry(tireProfile,isMobile?48:72);tireGeoBase.rotateZ(Math.PI/2);
+// Lathe cross-section of the tyre: chamfered shoulder, curved sidewall and four circumferential tread
+// grooves cut into the crown so close-up wheels show real tread channels instead of a smooth hoop.
+const tireProfile=[
+ [.252,-.132],[.286,-.131],[.314,-.122],[.336,-.103],[.350,-.076],
+ [.358,-.066],[.358,-.056],[.352,-.052],[.352,-.048],[.358,-.044],
+ [.358,-.034],[.352,-.030],[.352,-.026],[.358,-.022],
+ [.358,.022],[.352,.026],[.352,.030],[.358,.034],
+ [.358,.044],[.352,.048],[.352,.052],[.358,.056],[.358,.066],
+ [.350,.076],[.336,.103],[.314,.122],[.286,.131],[.252,.132]
+].map(([r,y])=>new THREE.Vector2(r,y));
+const tireGeoBase=new THREE.LatheGeometry(tireProfile,isMobile?64:96);tireGeoBase.rotateZ(Math.PI/2);
 const wheels=[];
 for(const [sx,wz,front] of [[-1,1.42,true],[1,1.42,true],[-1,-1.40,false],[1,-1.40,false]]){
  const wx=sx*.84;
@@ -3633,26 +3654,28 @@ for(const [sx,wz,front] of [[-1,1.42,true],[1,1.42,true],[-1,-1.40,false],[1,-1.
  put(tireGeoBase.clone(),tireMat);
  const outer=sx*.130;
  // wheel barrel + dark inner backing
- {const g=new THREE.CylinderGeometry(.262,.262,.225,isMobile?36:56,1,true);g.rotateZ(Math.PI/2);put(g,rimDarkMat);}
- {const g=new THREE.CylinderGeometry(.257,.257,.03,isMobile?32:48,1,false);g.rotateZ(Math.PI/2);g.translate(outer-sx*.16,0,0);put(g,rimDarkMat);}
+ {const g=new THREE.CylinderGeometry(.262,.262,.225,isMobile?44:64,1,true);g.rotateZ(Math.PI/2);put(g,rimDarkMat);}
+ {const g=new THREE.CylinderGeometry(.257,.257,.03,isMobile?40:56,1,false);g.rotateZ(Math.PI/2);g.translate(outer-sx*.16,0,0);put(g,rimDarkMat);}
  // machined rim lip
- {const g=new THREE.TorusGeometry(.262,.013,isMobile?10:16,isMobile?40:72);g.rotateY(Math.PI/2);g.translate(outer-sx*.004,0,0);put(g,rimMat);}
- // ten slender spokes sitting flush with the rim face
+ {const g=new THREE.TorusGeometry(.262,.013,isMobile?12:20,isMobile?52:96);g.rotateY(Math.PI/2);g.translate(outer-sx*.004,0,0);put(g,rimMat);}
+ // ten split twin-spokes sitting flush with the rim face (20 slim blades)
  for(let i=0;i<10;i++){
   const a=i/10*Math.PI*2+Math.PI/2;
-  const g=new THREE.BoxGeometry(.024,.224,.036);
-  g.translate(0,.145,0);g.rotateX(a);g.translate(outer-sx*.026,0,0);
-  put(g,rimMat);
+  for(const off of [-.015,.015]){
+   const g=new THREE.BoxGeometry(.020,.226,.017);
+   g.translate(0,.148,off);g.rotateX(a);g.translate(outer-sx*.026,0,0);
+   put(g,rimMat);
+  }
  }
  // hub, centre cap & lug nuts
- {const g=new THREE.CylinderGeometry(.07,.078,.06,isMobile?28:44);g.rotateZ(Math.PI/2);g.translate(outer-sx*.016,0,0);put(g,rimMat);}
- {const g=new THREE.CylinderGeometry(.034,.034,.016,isMobile?22:36);g.rotateZ(Math.PI/2);g.translate(outer-sx*.002,0,0);put(g,rimDarkMat);}
+ {const g=new THREE.CylinderGeometry(.07,.078,.06,isMobile?36:56);g.rotateZ(Math.PI/2);g.translate(outer-sx*.016,0,0);put(g,rimMat);}
+ {const g=new THREE.CylinderGeometry(.034,.034,.016,isMobile?28:42);g.rotateZ(Math.PI/2);g.translate(outer-sx*.002,0,0);put(g,rimDarkMat);}
  for(let i=0;i<5;i++){
   const a=i/5*Math.PI*2,lx=outer-sx*.004,ly=Math.cos(a)*.052,lz=Math.sin(a)*.052;
-  const g=new THREE.CylinderGeometry(.011,.011,.02,isMobile?10:14);g.rotateZ(Math.PI/2);g.translate(lx,ly,lz);put(g,carChromeMat);
+  const g=new THREE.CylinderGeometry(.011,.011,.02,isMobile?12:16);g.rotateZ(Math.PI/2);g.translate(lx,ly,lz);put(g,carChromeMat);
  }
  // brake disc + painted caliper visible between the spokes
- {const g=new THREE.CylinderGeometry(.205,.205,.026,isMobile?36:56);g.rotateZ(Math.PI/2);g.translate(outer-sx*.072,0,0);put(g,brakeMat);}
+ {const g=new THREE.CylinderGeometry(.205,.205,.026,isMobile?48:72);g.rotateZ(Math.PI/2);g.translate(outer-sx*.072,0,0);put(g,brakeMat);}
  {const g=new THREE.BoxGeometry(.042,.15,.075);g.translate(0,.132,0);g.rotateX(2.25);g.translate(outer-sx*.072,0,0);put(g,caliperMat);}
  for(const [mat,geos] of buckets){
   const merged=geos.length===1?geos[0]:mergeGeometries(geos,false);
@@ -3894,7 +3917,8 @@ const car={
  terrainRumble:0,wheelImpact:0,
  shake:0,onRoad:true,offRoad:false,onDirt:false,onGrass:false,onSand:false,
  throttle:0,brake:0,handbrake:0,rpm:900,gear:1,shiftTimer:0,
- aLong:0,aLat:0,wheelSlip:0,driftAmount:0,brakeHard:0,hitTimer:0,
+ aLong:0,aLat:0,wheelSlip:0,driftAmount:0,brakeHard:0,hitTimer:0,longSlip:0,
+ tireTemp:.34,surfMu:1.07,surfaceTempGrip:1,brakeTemp:0,vibAmp:0,
  surfaceGrip:1,surfaceType:'asphalt',surfaceLabel:'أسفلت',surfaceTrack:0,surfaceDust:'',
  slopeF:0,slopeR:0,slopeGrip:1,revTimer:0,
  absActive:false,tcsActive:false,absPhase:0,sinkage:0,speedKmh:0
@@ -3971,7 +3995,7 @@ function updateCamera(dt){
   const lookYaw=car.yaw+clamp(diff,-.52,.52)*.44+cam.orbitYaw*.85;
   cam.look.set(car.x+Math.sin(lookYaw)*cfg.ahead,car.y+car.bounce*.35+cfg.look+cam.orbitPitch*1.4,car.z+Math.cos(lookYaw)*cfg.ahead);
   cam.yaw=hoodYaw;
-  fovTarget=cfg.fov-(cam.zoomCur-1)*16+sf*cfg.fovSpeed+(car.throttle&&spd>10?1.3:0);
+  fovTarget=cfg.fov-(cam.zoomCur-1)*16+sf*cfg.fovSpeed+Math.pow(sf,3)*3.0+(car.throttle&&spd>10?1.3:0);
   if(!cam.init)camera.fov=cfg.fov;
   camera.fov+=(fovTarget-camera.fov)*(1-Math.exp(-cdt*4.6));
   rollTarget=clamp(latG*.03+(car.roll||0)*.55+(car.rollDyn||0)*.55,-.075,.075);
@@ -4017,7 +4041,7 @@ function updateCamera(dt){
   const lx=car.x+lfx*ahead,ly=car.y+cfg.look+sf*.14,lz=car.z+lfz*ahead;
   const kl=cam.init?1-Math.exp(-cdt*10.5):1;
   cam.look.x+=(lx-cam.look.x)*kl;cam.look.y+=(ly-cam.look.y)*kl;cam.look.z+=(lz-cam.look.z)*kl;
-  fovTarget=cfg.fov+sf*cfg.fovSpeed*(.36+.64*sf)+(car.throttle&&spd>10?1.2:0);
+  fovTarget=cfg.fov+sf*cfg.fovSpeed*(.36+.64*sf)+Math.pow(sf,3)*3.4+(car.throttle&&spd>10?1.2:0);
   if(!cam.init)camera.fov=cfg.fov;
   camera.fov+=(fovTarget-camera.fov)*(1-Math.exp(-cdt*3.8));
   rollTarget=clamp((-latG*.036+(car.rollDyn||0)*.42+(car.slipAngle||0)*.045)*(cfg.roll/.075),-.085,.085);
@@ -4032,9 +4056,16 @@ function updateCamera(dt){
   oz=Math.cos(t*61.9)*sh*.3;
   if(dt>0)car.shake=sh*Math.exp(-5.2*dt);
  }else car.shake=0;
- // faint high-speed wind tremor (not tied to chassis shake)
- const wind=sf*sf*.014*(cfg.type==='hood'?.55:1);
+ // high-speed wind tremor and aero buffeting (not tied to chassis shake)
+ const wind=sf*sf*.02*(cfg.type==='hood'?.55:1);
  ox+=Math.sin(t*113.7)*wind;oy+=Math.sin(t*91.3+.7)*wind*.72;
+ const buf=sf*sf*sf;
+ oy+=Math.sin(t*23.4+1.7)*buf*.012;ox+=Math.sin(t*19.1)*buf*.008;
+ // engine / drivetrain vibration transmitted through the chassis to the camera, rpm & load dependent
+ const rpmC=clamp((car.rpm||900)/7400,0,1),thrC=car.throttle||0;
+ const engCam=(.0032+.0095*rpmC)*(.55+.45*thrC)*(cfg.type==='hood'?1.25:1);
+ ox+=Math.sin(t*(128.3+rpmC*70))*engCam*.55;
+ oy+=Math.sin(t*(149.7+rpmC*55)+1.1)*engCam*.8;
  camera.position.set(cam.pos.x+ox,cam.pos.y+oy,cam.pos.z+oz);
  camera.up.set(0,1,0);
  camera.lookAt(cam.look.x+ox*.42,cam.look.y+oy*.45,cam.look.z+oz*.42);
@@ -4172,7 +4203,16 @@ function buildAudio(ctx){
  hiAMOsc.connect(hiAMDepth);hiAMDepth.connect(hiAM.gain);hiAMOsc.start();
  const hiG=ctx.createGain();hiG.gain.value=0;
  hiSrc.connect(hiF);hiF.connect(hiAM);hiAM.connect(hiG);hiG.connect(engGain);hiSrc.start(0,2.9);
- A.eng={body:engBody,rasp:engRasp,presence:engPresence,exF,exAM,exAMOsc,exG,inF,inG,hiF,hiAMOsc,hiG,vib,vibAmt,oscE,oscF,lastThr:0,lastBov:-99,nextCrackle:0,startAt:0};
+ // turbo spool whistle (band-passed sine) and gearbox whine (triangle) — both follow rpm/speed/load
+ const turbo=ctx.createOscillator();turbo.type='sine';turbo.frequency.value=1500;
+ const turboF=ctx.createBiquadFilter();turboF.type='bandpass';turboF.frequency.value=2500;turboF.Q.value=5.5;
+ const turboG=ctx.createGain();turboG.gain.value=0;
+ turbo.connect(turboF);turboF.connect(turboG);turboG.connect(sfx);turbo.start();
+ const whine=ctx.createOscillator();whine.type='triangle';whine.frequency.value=120;
+ const whineF=ctx.createBiquadFilter();whineF.type='bandpass';whineF.frequency.value=1300;whineF.Q.value=1.6;
+ const whineG=ctx.createGain();whineG.gain.value=0;
+ whine.connect(whineF);whineF.connect(whineG);whineG.connect(sfx);whine.start();
+ A.eng={body:engBody,rasp:engRasp,presence:engPresence,exF,exAM,exAMOsc,exG,inF,inG,hiF,hiAMOsc,hiG,gA,gB,gC,gD,gE,gF,turbo,turboF,turboG,whine,whineF,whineG,load:0,vib,vibAmt,oscE,oscF,lastThr:0,lastBov:-99,nextCrackle:0,nextLimiter:0,startAt:0};
  oscA.start();oscB.start();oscC.start();oscD.start();oscE.start();oscF.start();
  // ignition + starter + cold-start rev flare (played once when audio is unlocked)
  {
@@ -4310,7 +4350,9 @@ function updateAudio(dt=0){
  // engine note follows rpm: high-revving flat-plane V8 — chesty low-end growl, hard induction
  // honk and a metallic upper scream on throttle.
  const rpm=car.rpm||900,thr=car.throttle||0,shiftCut=car.shiftTimer>0;
- const cut=shiftCut?.3:1,rpmN=clamp((rpm-900)/6800,0,1);
+ // rev-limiter bounce: rapid fuel-cut stutter near redline instead of a smooth scream
+ const limiter=rpm>7660?(Math.sin(t*125)>0?.32:1):1;
+ const cut=(shiftCut?.3:1)*limiter,rpmN=clamp((rpm-900)/6800,0,1);
  let startup=1;
  if(audio.eng&&audio.eng.startAt){
   const since=t-audio.eng.startAt;
@@ -4345,12 +4387,43 @@ function updateAudio(dt=0){
   }
   if(E.hiAMOsc)E.hiAMOsc.frequency.setTargetAtTime(Math.max(34,f),t,.04);
   if(E.vibAmt)E.vibAmt.gain.setTargetAtTime(2.4+(1-rpmN)*2.8+thr*1.3,t,.12);
+  if(E.vib)E.vib.frequency.setTargetAtTime(3.6+rpm*.0016+thr*.7,t,.08);
+  // engine-load tracking: throttle transients settle through the intake rather than stepping instantly
+  if(dt>0)E.load+=((car.throttle||0)-E.load)*Math.min(1,dt*10);
+  const ld=clamp(E.load*.65+thr*.35,0,1);
+  // live harmonic balance: deep sub-octave & body at low rpm, harder square/upper-saw scream up top
+  if(E.gA){
+   E.gA.gain.setTargetAtTime(.32+.16*ld,t,.06);
+   E.gB.gain.setTargetAtTime(.20+.11*ld+rpmN*.05,t,.06);
+   E.gC.gain.setTargetAtTime(.36-.17*rpmN+ld*.07,t,.06);
+   E.gD.gain.setTargetAtTime(.020+rpmN*.09*ld,t,.07);
+   E.gE.gain.setTargetAtTime(.035+.16*rpmN*rpmN*(.30+.70*ld),t,.07);
+   E.gF.gain.setTargetAtTime(.22-.09*rpmN,t,.06);
+  }
+  // turbo spool rises with load/rpm; gearbox whine follows road speed
+  if(E.turboG){
+   const boost=clamp((rpmN-.22)/.78,0,1)*ld*(shiftCut?.25:1);
+   E.turboF.frequency.setTargetAtTime(1300+rpmN*2300+ld*700,t,.12);
+   E.turbo.frequency.setTargetAtTime(900+rpmN*1700+ld*450,t,.10);
+   E.turboG.gain.setTargetAtTime(.016*boost,t,.09);
+  }
+  if(E.whineG){
+   const whf=65+spd*15+rpm*.035;
+   E.whine.frequency.setTargetAtTime(whf,t,.08);
+   E.whineF.frequency.setTargetAtTime(700+whf*2.1,t,.08);
+   E.whineG.gain.setTargetAtTime((.0015+.012*spdN*spdN)*(shiftCut?.35:1),t,.10);
+  }
  }
  const eGain=(.082+rpmN*.082+thr*(.118+.108*rpmN)+spdN*.026)*cut*startup;
  engGain.gain.setTargetAtTime(eGain,t,.04);
  // lift-off turbo blow-off and overrun crackles from the sport exhaust
  if(dt>0&&audio.eng){
   const E=audio.eng;
+  // limiter spits the odd flame/pop from the exhaust while bouncing off the redline
+  if(rpm>7660&&thr>.25&&t>=(E.nextLimiter||0)){
+   E.nextLimiter=t+.11+Math.random()*.10;
+   if(Math.random()<.55)playBackfireSound(.22+Math.random()*.22,rpm);
+  }
   const lift=E.lastThr>.55&&thr<.12&&rpm>2800&&spd>6;
   if(lift&&t-E.lastBov>1.1){E.lastBov=t;playBlowOff();}
   E.lastThr=thr;
@@ -4387,10 +4460,10 @@ function updateAudio(dt=0){
  set(audio.tyre,spdN*(off?.105:.062)*(1-.25*spdN),.08);
  set(audio.gravel,spdN*(off?(sand?.18:(grass?.085:.13)):.012),.09);
  if(audio.gravel&&audio.gravel.filters[0])audio.gravel.filters[0].frequency.setTargetAtTime(sand?360:grass?780:960,t,.1);
- const skidAmt=clamp((car.driftAmount||0)*.85+(car.wheelSlip||0)*.35+(car.brakeHard?.3:0),0,1)*clamp(spd/9,0,1)*(off?(sand?.12:(grass?.2:.6)):1);
+ const skidAmt=clamp((car.driftAmount||0)*.85+(car.wheelSlip||0)*.35+(car.longSlip||0)*.22+(car.brakeHard?.3:0),0,1)*clamp(spd/9,0,1)*(off?(sand?.12:(grass?.2:.6)):1);
  set(audio.skid,.20*skidAmt,.05);
  audio.skid.filters[0].frequency.setTargetAtTime(950+Math.min(520,spd*9),t,.1);
- set(audio.rush,.26*spdN*spdN+.022*spdN,.14);
+ set(audio.rush,.30*spdN*spdN+.025*spdN,.14);
  if(audio.rumble){
   const terr=clamp(car.terrainRumble||0,0,1.4);
   set(audio.rumble,clamp((off?.14:.015)*spdN+terr*.24*(.3+spdN),0,.5),.07);
@@ -4489,7 +4562,8 @@ function resetCar(quiet=false){
  car.terrainRumble=car.wheelImpact=0;
  for(const w of wheels){w.travel=w.travelVel=w.vib=w.phase=0;w.lastRel=undefined;w.lastGroundY=undefined;}
  car.shake=0;car.throttle=car.brake=car.handbrake=0;car.rpm=900;car.gear=1;car.shiftTimer=0;car.hitTimer=0;
- car.aLong=car.aLat=car.wheelSlip=car.driftAmount=car.brakeHard=0;
+ car.aLong=car.aLat=car.wheelSlip=car.driftAmount=car.brakeHard=car.longSlip=0;
+ car.tireTemp=.34;car.surfMu=1.07;car.surfaceTempGrip=1;car.brakeTemp=0;car.vibAmp=0;
  car.absActive=car.tcsActive=false;car.absPhase=0;car.sinkage=0;car.slopeF=car.slopeR=0;car.slopeGrip=1;car.revTimer=0;
  snapCamera();if(!quiet)showToast('تمت إعادة التموضع على الطريق',1800);
 }
@@ -4587,8 +4661,7 @@ bindHold(document.querySelector('#touchRight'),()=>{input.right=true;},()=>{inpu
 bindHold(document.querySelector('#touchDrift'),()=>{input.drift=true;},()=>{input.drift=false;});
 function onViewportChange(){
  // keep phone GPUs responsive: slightly lower pixel cap while the on-screen controls are active
- const cap=(rootEl.classList.contains('touch')&&innerWidth>innerHeight)?1.45:1.7;
- renderer.setPixelRatio(Math.min(devicePixelRatio,cap));
+ renderer.setPixelRatio(computePixelRatio());
  renderer.setSize(innerWidth,innerHeight);
  postFX.setSize(innerWidth,innerHeight,renderer.getPixelRatio());
  camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();
@@ -4620,10 +4693,12 @@ function engineTorque(rpm){
  }
  return c[c.length-1][1]*Math.max(.2,1-(rpm-c[c.length-1][0])/1800);
 }
-// Pacejka-style lateral tyre curve: builds grip up to ~11°, then falls away gently so slides stay controllable.
+// Pacejka Magic Formula lateral tyre curve: peak grip near ~8-9° slip, then a progressive fall-off
+// that keeps slides catchable while still rewarding smooth steering inputs.
 function tireLateralCurve(alpha){
- const x=alpha*8.6;
- return Math.sin(1.5*Math.atan(x))*(1-.08*smoothstep(.28,1.25,Math.abs(alpha)));
+ const B=9,C=2.2,E=.9;
+ const bx=B*alpha;
+ return Math.sin(C*Math.atan(bx-E*(bx-Math.atan(bx))))*1.04;
 }
 function surfaceGrip(surf,x,z){
  if(activeMapId==='la'&&LA)return LA.surfaceGrip(surf,x,z);
@@ -4653,7 +4728,15 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  const steep=clamp((slopeMag-.16)/.78,0,1);
  // loose hillsides shed a little grip, but tread and AWD still find purchase to climb canyon trails
  const slopeGrip=1-(offRoadNow?.14:.08)*steep;
- const mu=ginfo.mu*slopeGrip;
+ // surface pick-up: when crossing onto grass, sand or a wet patch the tyres blend to the new
+ // friction level over a fraction of a second instead of snapping between mu values.
+ car.surfMu+=(ginfo.mu-car.surfMu)*Math.min(1,h*7);
+ // tyre thermal window: cold rubber is a touch slippery, optimal temperature peaks grip,
+ // sustained wheelspin / drifting overheats the tread and makes it greasy until it cools.
+ const tt=clamp(car.tireTemp||0,0,1.2);
+ const tempGrip=tt<.42?.94+.068*(tt/.42):tt<.72?1.008+.025*((tt-.42)/.30):Math.max(.91,1.033-.155*((tt-.72)/.48));
+ car.surfaceTempGrip=tempGrip;
+ const mu=car.surfMu*slopeGrip*tempGrip;
  // forward component of gravity along the chassis (positive = facing downhill)
  const gradeF=-slopeF/Math.sqrt(1+slopeF*slopeF);
  const descending=clamp(gradeF*Math.sign(vf||1),0,.75);
@@ -4738,11 +4821,16 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  const muF=mu*FRONT_GRIP*(1-VEH.loadSens*clamp(Fzf/refF-1,-.55,.8))*(1-VEH.loadSens*latF*latF*1.9);
  const muR=mu*REAR_GRIP*(1-VEH.loadSens*clamp(Fzr/refR-1,-.55,.8))*(1-VEH.loadSens*latR*latR*1.9);
  // ---- brakes, ABS & handbrake ----
+ // brake thermal model: repeated hard stops heat the discs and slightly fade line pressure,
+ // while airflow at speed cools them back down
+ const brakeHeat=(brakeIn>0?brakeIn*aspeed:0)*.012;
+ car.brakeTemp=clamp((car.brakeTemp||0)+(brakeHeat-(.10+aspeed*.03)*(car.brakeTemp||0))*h,0,1);
+ const brakeFade=1-.16*car.brakeTemp;
  let FxBf=0,FxBr=0;car.absActive=false;
  if(brakeIn>0&&aspeed>.15){
   // electronic brake distribution: front share tracks the current axle loads, moving forward under
   // braking and on descents so the car stays straight and uses all available grip
-  const bf=brakeIn*VEH.brakeForce,frontShare=clamp(Fzf/(Fzf+Fzr)*(1.12+descending*.30),.56,.78),wantF=bf*frontShare,wantR=bf*(1-frontShare);
+  const bf=brakeIn*VEH.brakeForce*brakeFade,frontShare=clamp(Fzf/(Fzf+Fzr)*(1.12+descending*.30),.56,.78),wantF=bf*frontShare,wantR=bf*(1-frontShare);
   // ABS: when requested brake torque would lock a tyre, pulse line pressure so the front keeps steering
   car.absActive=brakeIn>.55&&aspeed>4.5&&(wantF>muF*Fzf*.92||wantR>muR*Fzr*.92);
   if(car.absActive){
@@ -4783,6 +4871,9 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
   else FxRdrive=Math.sign(driveForceEff)*maxRearTrac;
  }
  car.wheelSlip+=(spinExcess-car.wheelSlip)*Math.min(1,h*12);
+ // combined longitudinal slip estimate (drive wheelspin + brake lock + handbrake lock) used by
+ // traction effects, judder, audio and tyre heating
+ car.longSlip=clamp(spinExcess*.55+(brakeIn>.85&&aspeed>5?(car.absActive?.22:mu*.18):0)+(handbrake&&aspeed>3?.35:0),0,1.6);
  car.tcsActive=driveIn>.25&&(spinExcess>.02||tcCut>.3)&&!(driftKey&&driveIn>.2);
  const FxF=FxBf;
  const FxR=FxRdrive+FxBr+FxHand;
@@ -4795,6 +4886,14 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  const fade=clamp(speed/1.5,0,1);
  const FyF=clamp(-muF*Fzf*tireLateralCurve(alphaF),-latCapF,latCapF)*fade;
  const FyR=clamp(-muR*Fzr*rearGripMul*tireLateralCurve(alphaR),-latCapR,latCapR)*fade;
+ // tyre thermal model: tread heats with cornering/braking slip and drive wheelspin, then cools in
+ // airflow. Normal road driving settles in the optimal window; sustained slides overheat the rubber.
+ {
+  const slipPower=(Math.abs(alphaF*FyF)+Math.abs(alphaR*FyR)+Math.abs(alphaR*FxRdrive*.35))*speed;
+  const heatIn=slipPower*3.8e-5+clamp(car.wheelSlip||0,0,1.5)*aspeed*.007+aspeed*.0035;
+  const cool=(.055+aspeed*.011)*clamp(car.tireTemp||0,0,1.2);
+  car.tireTemp=clamp((car.tireTemp||0)+(heatIn*(1.3-(car.tireTemp||0))-cool+.018)*h,0,1.2);
+ }
  // ---- yaw dynamics + stability assist (off while drifting or right after an impact so collisions can deflect the car) ----
  let Mz=VEH.lf*FyF*Math.cos(delta)-VEH.lr*FyR;
  // aerodynamic yaw damping + weathervane stability: air loads grow with speed², gently resisting
@@ -4814,7 +4913,8 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
  }
  // ---- aerodynamic drag, cornering scrub & rolling resistance ----
  const FxDrag=-VEH.dragK*vf*Math.abs(vf);
- const FxRoll=aspeed>.12?-Math.sign(vf)*VEH.rollRes*mg*ginfo.roll:0;
+ // rolling resistance rises slightly with speed (tyre hysteresis + bearing drag)
+ const FxRoll=aspeed>.12?-Math.sign(vf)*(VEH.rollRes*mg*ginfo.roll*(1+aspeed*.0022)+aspeed*.55):0;
  // tyre scrub: sliding the front/rear contact patches sideways bleeds speed like real slip angles do
  const scrub=(Math.abs(alphaF)*Math.abs(FyF)+Math.abs(alphaR)*Math.abs(FyR))*.5;
  const FxScrub=aspeed>.5?-Math.sign(vf)*Math.min(scrub,mg*.45):0;
@@ -5132,9 +5232,13 @@ function updateVehicle(dt,time){
  const ginfo=surfaceGrip(surf,car.x,car.z);
  const pavedSurf=surf.onRoad&&!surf.dirt;
  const loose=car.offRoad||car.onDirt;
+ // engine / drivetrain vibration through the mounts: feeds body buzz and camera tremor
+ const rpmNv=clamp((car.rpm||900)/7400,0,1),engThr=car.throttle||0;
+ const engShake=(.0035+.0105*rpmNv)*(.55+.45*engThr)+(car.shiftTimer>0?.006:0);
  // gear-change jolt through the driveline + mechanical shift clunk
  if(car.gear!==prevGearSm&&car.gear>0){
   car.bounceVel-=clamp(Math.abs(car.rpm/7400-.55)*.09+.035,.03,.1);
+  car.shake=Math.max(car.shake,.03);
   if(typeof playGearShiftSound==='function')playGearShiftSound(car.gear>prevGearSm);
  }
  // per-wheel suspension: the wheel carriers follow the terrain plane, then each corner adds independent
@@ -5176,8 +5280,8 @@ function updateVehicle(dt,time){
   if(loose)rumbleTarget=Math.max(rumbleTarget,clamp(spd/14,0,1.2)*clamp(.45+.4*roughClass,0,1.2));
   else rumbleTarget=Math.max(rumbleTarget,clamp((spd-12)/50,0,1)*(ginfo.type==='bridge'?.5:.16));
   // wheelspin / ABS judder
-  const judderAmp=clamp(Math.max(car.wheelSlip||0,car.absActive?.75:0),0,1.4);
-  const judder=(spd>2&&(car.wheelSlip>.25||car.absActive))?Math.sin(w.phase*17.5+wi*2.3)*.007*judderAmp:0;
+  const judderAmp=clamp(Math.max(car.wheelSlip||0,car.longSlip||0,car.absActive?.75:0),0,1.4);
+  const judder=(spd>2&&(car.wheelSlip>.25||car.longSlip>.2||car.absActive))?Math.sin(w.phase*17.5+wi*2.3)*.007*judderAmp:0;
   const vis=clamp(w.travel+bumpVis+judder,-.18,.115);
   w.vib=vis;w.contact=Math.abs(planeOff-w.travel)<.10;
   w.steer.position.y=w.restY+vis;
@@ -5203,14 +5307,16 @@ function updateVehicle(dt,time){
   const rough=clamp(spd/18,0,1)*(car.onDirt?.6:car.onSand?.9:.85);
   const t=time*47+car.x*3.1+car.z*2.7;
   car.bounceVel+=(Math.sin(t)*.55+Math.sin(t*1.9+1.3)*.32)*rough*dt*10.5;
-  car.shake=Math.max(car.shake,rough*.045);
+  car.shake=Math.max(car.shake,rough*.045+engShake*.7);
  }else if(pavedSurf&&spd>10){
   // faint chassis tremble from road texture; bridge expansion joints read a little firmer
   const hv=clamp((spd-10)/44,0,1)*(ginfo.type==='bridge'?.95:.42);
   car.bounceVel+=Math.sin(time*43+car.x*1.7+car.z*1.3)*hv*dt*3.3;
-  car.shake=Math.max(car.shake,hv*.014);
+  car.shake=Math.max(car.shake,hv*.02+engShake);
  }
  if(car.absActive&&spd>4){car.bounceVel+=Math.sin(time*54)*dt*1.5*clamp(spd/25,0,1);car.shake=Math.max(car.shake,.06);}
+ // idle / rev vibration and wheelspin buzz always feed the camera, even standing still
+ car.shake=Math.max(car.shake,engShake+clamp(car.wheelSlip||0,0,1)*.03+(car.longSlip>.25?.014:0));
  [car.bounce,car.bounceVel]=springStep(car.bounce,car.bounceVel,0,158,17.5,dt);
  car.bounce=clamp(car.bounce,-.075,.075);
  // contact shadow softens as the body lifts on its springs and lies flat on the slope
@@ -5218,9 +5324,15 @@ function updateVehicle(dt,time){
  contactShadowTilt.rotation.x=car.pitch;contactShadowTilt.rotation.z=car.roll;
  // apply transforms — dynamic lean stays tight so the arches always clear the tyres
  carRoot.position.set(car.x,car.y,car.z);carRoot.rotation.y=car.yaw;
- tiltGroup.position.y=clamp(car.bounce*.55,-.018,.018);
- tiltGroup.rotation.x=clamp(car.pitch+car.pitchDyn,-.94,.94);
- tiltGroup.rotation.z=clamp(car.roll+car.rollDyn,-.74,.74);
+ // high-frequency sprung-body buzz from engine, road texture, wheelspin and ABS
+ const vibTarget=(.00045+.0015*rpmNv)*(.55+.45*engThr)+clamp(car.wheelSlip||0,0,1)*.0022+(car.absActive?.0014:0);
+ car.vibAmp=(car.vibAmp||0)+(vibTarget-(car.vibAmp||0))*Math.min(1,dt*16);
+ const vibY=(Math.sin(time*88.1+car.x*.7)*.62+Math.sin(time*131.7)*.38)*car.vibAmp;
+ const vibX=(Math.sin(time*71.3)*.55+Math.sin(time*109.1+1.7)*.45)*car.vibAmp*.5;
+ const vibZ=(Math.cos(time*66.9)*.5+Math.sin(time*97.3+.9)*.5)*car.vibAmp*.4;
+ tiltGroup.position.set(vibX,clamp(car.bounce*.55,-.018,.018)+vibY,vibZ);
+ tiltGroup.rotation.x=clamp(car.pitch+car.pitchDyn+Math.sin(time*97.3)*car.vibAmp*.055,-.94,.94);
+ tiltGroup.rotation.z=clamp(car.roll+car.rollDyn+Math.sin(time*83.9+1.2)*car.vibAmp*.05,-.74,.74);
  // brake / handbrake lamps brighten with pressure (ABS adds a faint shimmer)
  tailMat.emissiveIntensity=1.35+((car.brake||car.handbrake)?1.75:0)+(car.absActive?.3*Math.abs(Math.sin(time*44)):0);
  // wheels: front roll with road speed, rear roll with drivetrain/wheelspin
@@ -5664,7 +5776,7 @@ function animate(){
  drawMinimap();
  const spdNow=Math.hypot(car.vx,car.vz);
  const focusDist=cam.mode===2?16:Math.max(3.5,camera.position.distanceTo(carRoot.position));
- postFX.render(scene,camera,{focus:focusDist,speed01:clamp((spdNow-8)/44,0,1),time:elapsed});
+ postFX.render(scene,camera,{focus:focusDist,speed01:clamp((spdNow-6)/40,0,1.08),throttle:car.throttle||0,time:elapsed});
 }
 // ===== Post-FX toggle: blur, bloom and colour grade =====
 const fxBtnEl=document.querySelector('#fxBtn'),fxPauseBtnEl=document.querySelector('#fxPauseBtn');
