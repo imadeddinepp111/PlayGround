@@ -51,6 +51,11 @@ function installSoftShadowChunk(){
 				}
 				shadow = lit / 24.0;
 			}
+			// Softly fade shadows out toward the border of the shadow map so the moving frustum
+			// never shows a hard cut-off line across the road; far shadows dissolve into sunlight.
+			vec2 borderD = abs( shadowCoord.xy * 2.0 - 1.0 );
+			float borderFade = 1.0 - smoothstep( 0.82, 0.995, max( borderD.x, borderD.y ) );
+			shadow = mix( 1.0, shadow, borderFade );
 		`;
  THREE.ShaderChunk.shadowmap_pars_fragment=chunk.slice(0,a)+pcss+chunk.slice(b);
  return true;
@@ -135,18 +140,25 @@ skyDome.scale.setScalar(900);skyDome.renderOrder=-100;skyDome.frustumCulled=fals
 const hemi=new THREE.HemisphereLight(0xa3c8ef,0x7d765f,.76);scene.add(hemi);
 const ambient=new THREE.AmbientLight(0xffffff,.05);scene.add(ambient);
 const sunLight=new THREE.DirectionalLight(0xfff0d6,3.36);sunLight.castShadow=true;
-const shadowRes=isMobile?1024:2048;
+// Desktop gets a 3K map (≈5.7 cm texels over the 176 m box); phones keep 1K for fill rate.
+const shadowRes=isMobile?1024:(renderer.capabilities.maxTextureSize>=8192?3072:2048);
+const SHADOW_HALF=88,SHADOW_SPAN=SHADOW_HALF*2;
 sunLight.shadow.mapSize.set(shadowRes,shadowRes);
 {
- // Tight frustum that rides with the car → ~4x finer shadow texels for crisp contact and soft far penumbras.
- const sc=sunLight.shadow.camera;sc.left=-88;sc.right=88;sc.top=88;sc.bottom=-88;sc.near=20;sc.far=1000;sc.updateProjectionMatrix();
- // PCSS: shadow.radius is the maximum penumbra in shadow texels (~0.52 m on desktop, ~0.48 m on phones).
+ // Tight frustum that rides with the car → finer shadow texels for crisp contact and soft far penumbras.
+ const sc=sunLight.shadow.camera;sc.left=-SHADOW_HALF;sc.right=SHADOW_HALF;sc.top=SHADOW_HALF;sc.bottom=-SHADOW_HALF;sc.near=20;sc.far=1000;sc.updateProjectionMatrix();
+ // PCSS: shadow.radius is the maximum penumbra in shadow texels (~0.38 m on desktop with the 3K map).
  // Tight near-field kernels keep contact edges readable while tall occluders bloom to the full radius.
- sunLight.shadow.bias=-.00014;sunLight.shadow.normalBias=.032;
+ sunLight.shadow.bias=-.00014;sunLight.shadow.normalBias=.03;
  sunLight.shadow.radius=isMobile?2.8:6.6;
 }
 scene.add(sunLight,sunLight.target);
 const SUN_OFFSET=SUN_DIR.clone().multiplyScalar(430);
+// Orthonormal basis matching the directional light's lookAt frame (camera z = SUN_DIR): used to
+// snap the moving shadow focus onto the shadow-map texel grid in light space.
+const _shRight=new THREE.Vector3().crossVectors(new THREE.Vector3(0,1,0),SUN_DIR).normalize();
+const _shUp=new THREE.Vector3().crossVectors(SUN_DIR,_shRight).normalize();
+const shadowFocus=new THREE.Vector3();let shadowFocusInit=false;
 const fillLight=new THREE.DirectionalLight(0xa8ccf2,.28);fillLight.position.set(-160,120,140);scene.add(fillLight);
 // Soft warm ground bounce: light reflected off sunlit tarmac and dry grass lifts the undersides,
 // tyre arches and shaded walls just a little, so PCSS penumbras keep detail instead of going flat grey.
@@ -5608,12 +5620,27 @@ function updateWorld(dt,time){
   if(Math.abs(nightTarget-nightApplied)<.003)nightApplied=nightTarget;
   applyLighting();
  }
- // Snap the shadow target to the shadow-map texel grid so cast shadows stay rock solid while driving.
+ // Shadow frustum follows ahead of the car (further at speed) so the road being approached keeps
+ // crisp contact shadows, and its focus is snapped in light space so texels never crawl.
  {
-  const texel=176/shadowRes;
-  const tx=Math.round(car.x/texel)*texel,tz=Math.round(car.z/texel)*texel;
-  sunLight.position.set(tx+SUN_OFFSET.x,SUN_OFFSET.y,tz+SUN_OFFSET.z);
-  sunLight.target.position.set(tx,car.y,tz);sunLight.target.updateMatrixWorld();
+  const spd0=Math.hypot(car.vx,car.vz);
+  const ahead=12+clamp(spd0*.42,0,16);
+  const fx=car.x+Math.sin(car.yaw)*ahead,fy=car.y,fz=car.z+Math.cos(car.yaw)*ahead;
+  if(!shadowFocusInit||dt<=0||Math.hypot(fx-shadowFocus.x,fz-shadowFocus.z)>40){
+   shadowFocus.set(fx,fy,fz);shadowFocusInit=true;
+  }else{
+   const k=1-Math.exp(-dt*8);
+   shadowFocus.x+=(fx-shadowFocus.x)*k;shadowFocus.y+=(fy-shadowFocus.y)*k;shadowFocus.z+=(fz-shadowFocus.z)*k;
+  }
+  const texel=SHADOW_SPAN/shadowRes;
+  const pr=Math.round(shadowFocus.dot(_shRight)/texel)*texel;
+  const pu=Math.round(shadowFocus.dot(_shUp)/texel)*texel;
+  const pf=shadowFocus.dot(SUN_DIR);
+  const tx=_shRight.x*pr+_shUp.x*pu+SUN_DIR.x*pf;
+  const ty=_shRight.y*pr+_shUp.y*pu+SUN_DIR.y*pf;
+  const tz=_shRight.z*pr+_shUp.z*pu+SUN_DIR.z*pf;
+  sunLight.position.set(tx+SUN_OFFSET.x,ty+SUN_OFFSET.y,tz+SUN_OFFSET.z);
+  sunLight.target.position.set(tx,ty,tz);sunLight.target.updateMatrixWorld();
  }
  carReflection.update(time);
  updateAudio(dt);
