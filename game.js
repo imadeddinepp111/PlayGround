@@ -3878,7 +3878,7 @@ contactShadow.rotation.x=-Math.PI/2;contactShadow.position.y=.045;contactShadow.
 // tilt group lets the soft shadow lie flat on a hillside instead of clipping through the slope
 const contactShadowTilt=new THREE.Group();contactShadowTilt.add(contactShadow);carRoot.add(contactShadowTilt);
 
-// ===== Motorcycle: litre-class four-cylinder sport bike (sculpted fairing, alloy twin-spar frame, rider) =====
+// ===== Motorcycle: litre-class four-cylinder sport bike (sculpted fairing, alloy twin-spar frame) =====
 // Built with the same one-mesh-per-material batching as the coupe so the whole bike stays a handful of draw calls.
 const bikeEngineMat=new THREE.MeshStandardMaterial({color:0x24282d,metalness:.84,roughness:.40,envMapIntensity:1.0});bikeEngineMat.name='bike-engine';
 const bikeFrameMat=new THREE.MeshStandardMaterial({color:0xa9b1ba,metalness:.92,roughness:.28,envMapIntensity:1.25});bikeFrameMat.name='bike-frame';
@@ -3888,9 +3888,6 @@ const bikeTitaniumMat=new THREE.MeshStandardMaterial({color:0x8d9196,metalness:.
 const bikeHeatMat=new THREE.MeshStandardMaterial({color:0x5c4a47,metalness:.86,roughness:.40,envMapIntensity:1.0});bikeHeatMat.name='bike-header';
 const bikeSeatMat=new THREE.MeshStandardMaterial({color:0x141619,normalMap:DETAIL_N.leather,normalScale:new THREE.Vector2(.42,.42),roughness:.72,metalness:.04,envMapIntensity:.48});bikeSeatMat.name='bike-seat';
 const bikeScreenMat=new THREE.MeshPhysicalMaterial({color:0x0c161d,metalness:0,roughness:.05,clearcoat:1,clearcoatRoughness:.02,transparent:true,opacity:.46,depthWrite:false,envMapIntensity:1.55,side:THREE.DoubleSide});bikeScreenMat.name='bike-screen';
-const bikeRiderMat=new THREE.MeshStandardMaterial({color:0x171b20,normalMap:DETAIL_N.leather,normalScale:new THREE.Vector2(.32,.32),roughness:.64,metalness:.06,envMapIntensity:.55});bikeRiderMat.name='bike-rider';
-const bikeHelmetMat=new THREE.MeshPhysicalMaterial({color:0xd9dde0,metalness:.22,roughness:.20,clearcoat:1,clearcoatRoughness:.04,envMapIntensity:1.2});bikeHelmetMat.name='bike-helmet';
-const bikeAccentMat=new THREE.MeshStandardMaterial({color:0xb52619,roughness:.46,metalness:.18,envMapIntensity:.7});bikeAccentMat.name='bike-accent';
 
 const BIKE_WHEEL_R=.32,BIKE_FRONT_Z=.73,BIKE_REAR_Z=-.72;
 const bikeRoot=new THREE.Group();bikeRoot.name='sportbike';bikeRoot.visible=false;carRoot.add(bikeRoot);
@@ -4059,7 +4056,7 @@ const bikePaintMeshes=[];
  }
  cl(.038,.044,.022,isMobile?16:24,carChromeMat,0,.958,.24);
  bx(.18,.03,.10,bikeCarbonMat,0,.94,.06);
- // rider seat & raised pillion cowl
+ // seat & raised pillion cowl
  el(.155,.047,.25,bikeSeatMat,0,.808,-.34,-.05,0,0);
  el(.135,.070,.22,carPaint,0,.858,-.65,-.12,0,0);
  el(.10,.036,.16,bikeSeatMat,0,.840,-.63,-.10,0,0);
@@ -4085,31 +4082,6 @@ const bikePaintMeshes=[];
  pipe([.235,.53,-.58],[.285,.67,-.91],.062,bikeTitaniumMat,isMobile?12:16);
  pipe([.285,.67,-.91],[.292,.688,-.957],.064,bikeCarbonMat,isMobile?12:16);
  pipe([.255,.575,-.64],[.275,.635,-.79],.048,bikeCarbonMat,isMobile?10:14);
- // ---- rider: leather-clad sport rider in a tucked crouch ----
- // hips, torso and back hump leaning over the tank
- el(.19,.13,.16,bikeRiderMat,0,.865,-.27,-.10,0,0);
- beam([0,.89,-.22],[0,1.15,.06],.30,.19,bikeRiderMat);
- el(.20,.14,.15,bikeRiderMat,0,1.08,-.055,.42,0,0);
- el(.12,.075,.14,bikeRiderMat,0,1.20,-.025,.35,0,0);
- bx(.09,.036,.20,bikeAccentMat,0,1.13,-.10,.28,0,0);
- // helmet & dark visor
- el(.135,.145,.158,bikeHelmetMat,0,1.335,.135,.10,0,0);
- bx(.205,.085,.085,bikeCarbonMat,0,1.325,.245,.08,0,0);
- bx(.12,.026,.02,bikeAccentMat,0,1.405,.21,.35,0,0);
- el(.055,.060,.095,bikeCarbonMat,0,1.26,.09,.35,0,0);
- // arms reaching the clip-ons
- for(const sx of [-1,1]){
-  beam([sx*.205,1.185,.015],[sx*.285,1.075,.235],.085,.085,bikeRiderMat);
-  beam([sx*.285,1.075,.235],[sx*.268,.865,.405],.068,.068,bikeRiderMat);
-  el(.050,.045,.065,bikeCarbonMat,sx*.268,.86,.415,0,0,0);
- }
- // knees gripping the tank, boots on the pegs
- for(const sx of [-1,1]){
-  beam([sx*.125,.855,-.27],[sx*.205,.655,.015],.11,.115,bikeRiderMat);
-  beam([sx*.205,.655,.015],[sx*.195,.405,-.11],.085,.090,bikeRiderMat);
-  bx(.095,.085,.22,bikeCarbonMat,sx*.195,.365,-.135,.06,0,0);
-  bx(.07,.035,.12,bikeSeatMat,sx*.225,.365,-.12);
- }
  // footpegs & heel guards
  for(const sx of [-1,1]){
   beam([sx*.13,.37,-.08],[sx*.27,.365,-.12],.024,.022,bikeFrameMat);
@@ -4145,7 +4117,7 @@ const carReflection=(()=>{
   ...carPaintMats.map(m=>[m,.86]),[carGlassMat,.88],[pillarMat,1.0],[carChromeMat,1.12],[rimMat,1.08],
   [rimDarkMat,.92],[brakeMat,.85],[carTrimMat,.82],[grilleMat,.8],[mirrorMat,1.05],
   [bikeEngineMat,.94],[bikeFrameMat,1.16],[bikeCarbonMat,1.08],[bikeGoldMat,1.28],[bikeTitaniumMat,1.26],
-  [bikeHeatMat,.94],[bikeSeatMat,.68],[bikeScreenMat,1.25],[bikeRiderMat,.62],[bikeHelmetMat,1.16],[bikeAccentMat,.8]
+  [bikeHeatMat,.94],[bikeSeatMat,.68],[bikeScreenMat,1.25]
  ];
  for(const [m,k] of mats){m.userData.envBase=m.envMapIntensity;m.envMap=cubeRT.texture;m.envMapIntensity=m.userData.envBase*k;m.needsUpdate=true;}
  const interval=isMobile?.85:.26;
@@ -4365,14 +4337,13 @@ const car={
  surfaceGrip:1,surfaceType:'asphalt',surfaceLabel:'أسفلت',surfaceTrack:0,surfaceDust:'',
  slopeF:0,slopeR:0,slopeGrip:1,revTimer:0,
  absActive:false,tcsActive:false,absPhase:0,sinkage:0,speedKmh:0,
- // airborne / stunt physics, bike lean & wheelie state
+ // airborne flight, bike lean & wheelie state
  airborne:false,airTime:0,airPitch:0,airRoll:0,airPitchVel:0,airRollVel:0,airVy:0,airLaunchSpd:0,
- jumpCooldown:0,rampVy:0,rawTerrainVyPrev:undefined,rampArmed:false,hitLaunch:false,
  lean:0,leanVel:0,wheelie:0,wheelieVel:0,wheelieWobble:0,steerVisual:0,bikeSlide:0,landImpact:0
 };
 const input={gas:false,brake:false,left:false,right:false,drift:false};
 const keys=new Set();
-let paused=false,elapsed=0,stepImpact=0,pendingSpray=0,smokeAcc=0,dustAcc=0,skidDist=0,lastCrashToast=-99,lastDriftToast=-99,jumpQueued=false;
+let paused=false,elapsed=0,stepImpact=0,pendingSpray=0,smokeAcc=0,dustAcc=0,skidDist=0,lastCrashToast=-99,lastDriftToast=-99;
 const zone={dt:false,bridge:false,la:null};
 
 const speedEl=document.querySelector('#speed');
@@ -4422,7 +4393,7 @@ function updateCamera(dt){
  const cdt=clamp(dt,0,.05);
  const fx=Math.sin(car.yaw),fz=Math.cos(car.yaw);
  const baseCfg=CAM_MODES[cam.mode];
- // the bike sits lower and closer; a slightly higher eye keeps the rider and road in frame
+ // the bike sits lower and closer; a slightly higher eye keeps the whole bike and road in frame
  const cfg=vehicleMode==='bike'?{...baseCfg,dist:baseCfg.dist*.90,height:baseCfg.height*.90,look:baseCfg.look+.10,ahead:baseCfg.ahead*.97}:baseCfg;
  const spd=Math.hypot(car.vx,car.vz),sf=clamp(spd/55,0,1);
  // user camera controls: smooth zoom + orbit, easing back behind the car once you drive off
@@ -5174,7 +5145,7 @@ if(rootEl.classList.contains('touch')&&innerHeight>innerWidth){
 function setPaused(v){
  paused=v;
  if(pauseScreenEl)pauseScreenEl.classList.toggle('open',paused);
- if(paused){keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;jumpQueued=false;stopHorn();}
+ if(paused){keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;stopHorn();}
 }
 function resetCar(quiet=false){
  const s=START;const sfy=s.y!==undefined?s.y:groundHeight(s.x,s.z);
@@ -5191,10 +5162,10 @@ function resetCar(quiet=false){
  car.aLong=car.aLat=car.wheelSlip=car.driftAmount=car.brakeHard=car.longSlip=0;
  car.tireTemp=.34;car.surfMu=1.07;car.surfaceTempGrip=1;car.brakeTemp=0;car.vibAmp=0;
  car.absActive=car.tcsActive=false;car.absPhase=0;car.sinkage=0;car.slopeF=car.slopeR=0;car.slopeGrip=1;car.revTimer=0;
- // clear airborne, jump and motorcycle balance state
+ // clear airborne state and motorcycle balance state
  car.airborne=false;car.airTime=0;car.airPitch=car.airRoll=car.airPitchVel=car.airRollVel=car.airVy=0;car.airLaunchSpd=0;
- car.jumpCooldown=0;car.rawTerrainVyPrev=undefined;car.rampVy=0;car.rampArmed=false;car.hitLaunch=false;car.landImpact=0;
- car.lean=car.leanVel=car.wheelie=car.wheelieVel=car.wheelieWobble=car.bikeSlide=0;jumpQueued=false;
+ car.landImpact=0;
+ car.lean=car.leanVel=car.wheelie=car.wheelieVel=car.wheelieWobble=car.bikeSlide=0;
  snapCamera();if(!quiet)showToast('تمت إعادة التموضع على الطريق',1800);
 }
 // ===== Vehicle switch: GT-R coupe ⇄ CBR-1000R sportbike =====
@@ -5216,7 +5187,7 @@ function toggleVehicle(announce=true){
  if(mapSwapBusy)return;
  vehicleMode=vehicleMode==='bike'?'car':'bike';
  const isBike=vehicleMode==='bike',V=isBike?BIKE_VEH:VEH;
- // land any jump first, keep forward momentum, clear transient slide/air state so the new chassis starts clean
+ // settle the vehicle on the ground first, keep forward momentum, clear transient slide/air state so the new chassis starts clean
  const fx=Math.sin(car.yaw),fz=Math.cos(car.yaw);
  let vf=car.vx*fx+car.vz*fz;
  if(car.airborne)vf=Math.hypot(car.vx,car.vz)*(car.speedF>=0?1:-1);
@@ -5224,9 +5195,9 @@ function toggleVehicle(announce=true){
  car.y=gy;vf*=.9;
  car.vx=fx*vf;car.vz=fz*vf;car.speedF=vf;car.speedR=0;car.slip=car.slipAngle=car.slipF=car.slipR=0;
  car.yawRate=0;car.steer=car.steerAngle=0;car.pitch=car.roll=car.pitchDyn=car.rollDyn=car.pitchVel=car.rollVel=0;
- car.bounce=car.bounceVel=car.yVel=0;car.prevAvgH=undefined;car.terrainVy=0;car.rawTerrainVyPrev=undefined;
- car.airborne=false;car.airTime=0;car.airPitch=car.airRoll=car.airPitchVel=car.airRollVel=car.airVy=0;car.airLaunchSpd=0;car.landImpact=0;car.hitLaunch=false;
- car.jumpCooldown=.12;car.lean=car.leanVel=car.wheelie=car.wheelieVel=car.wheelieWobble=car.bikeSlide=0;
+ car.bounce=car.bounceVel=car.yVel=0;car.prevAvgH=undefined;car.terrainVy=0;
+ car.airborne=false;car.airTime=0;car.airPitch=car.airRoll=car.airPitchVel=car.airRollVel=car.airVy=0;car.airLaunchSpd=0;car.landImpact=0;
+ car.lean=car.leanVel=car.wheelie=car.wheelieVel=car.wheelieWobble=car.bikeSlide=0;
  car.gear=1;car.rpm=V.idleRpm;car.shiftTimer=.2;car.throttle=car.brake=car.handbrake=0;car.hitTimer=0;
  car.wheelSlip=car.longSlip=car.driftAmount=car.revTimer=0;car.wheelSpin=car.wheelSpinR=0;
  snapCamera();syncVehicleUI();
@@ -5235,7 +5206,7 @@ function toggleVehicle(announce=true){
   try{const t=audioCtx.currentTime;if(isBike){if(audio.bike)audio.bike.startAt=t;}else if(audio.eng){audio.eng.startAt=t;}}catch(e){}
  }
  pulseHaptic(isBike?[12,26,14]:10);
- if(announce)showToast(isBike?'دراجة رياضية CBR—1000R · W تسارع · Space ويلي · J قفز':'سيارة رياضية GT—R · B للتبديل',2400);
+ if(announce)showToast(isBike?'دراجة رياضية CBR—1000R · W تسارع · Space ويلي · B تبديل':'سيارة رياضية GT—R · B للتبديل',2400);
 }
 addEventListener('keydown',e=>{
  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Space'].includes(e.code))e.preventDefault();
@@ -5248,11 +5219,10 @@ addEventListener('keydown',e=>{
  else if(e.code==='KeyF')setFXEnabled(!fxEnabled);
  else if(e.code==='KeyN')toggleNight();
  else if(e.code==='KeyB')toggleVehicle();
- else if(e.code==='KeyJ')jumpQueued=true;
  else if(e.code==='KeyH')startHorn();
 });
 addEventListener('keyup',e=>{if(e.code==='KeyH')stopHorn();keys.delete(e.code);});
-addEventListener('blur',()=>{keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;jumpQueued=false;stopHorn();});
+addEventListener('blur',()=>{keys.clear();input.gas=input.brake=input.left=input.right=input.drift=false;stopHorn();});
 // ===== Camera controls: wheel / pinch to zoom, drag to orbit, double-click to reset =====
 const camPointers=new Map();
 let camPinchDist=0;
@@ -5331,7 +5301,6 @@ bindHold(document.querySelector('#touchBrake'),()=>{input.brake=true;},()=>{inpu
 bindHold(document.querySelector('#touchLeft'),()=>{input.left=true;},()=>{input.left=false;});
 bindHold(document.querySelector('#touchRight'),()=>{input.right=true;},()=>{input.right=false;});
 bindHold(document.querySelector('#touchDrift'),()=>{input.drift=true;},()=>{input.drift=false;});
-bindHold(document.querySelector('#touchJump'),()=>{jumpQueued=true;},()=>{});
 if(vehBtnEl)vehBtnEl.addEventListener('click',()=>{unlockAudio();toggleVehicle();});
 function onViewportChange(){
  // keep phone GPUs responsive: slightly lower pixel cap while the on-screen controls are active
@@ -5787,16 +5756,16 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
   car.speedF=vf2;car.speedR=vl2;car.slip=vl2;
   car.vx*=.995;car.vz*=.995;
  }
- // hard impacts pop the vehicle into the air with a tumble: convert some collision energy into lift and spin
- if(impact>4.4&&!car.airborne){
+ // hard impacts pop the vehicle into the air with a tumble: convert some collision energy into a modest,
+ // physically believable lift (a 100 km/h hit clears about a metre and a half, not a rocket launch)
+ if(impact>4.8&&!car.airborne){
   car.airborne=true;car.airTime=0;car.airLaunchSpd=Math.hypot(car.vx,car.vz);
-  car.airVy=clamp(impact*(isBike?.62:.56)+(isBike?.4:0),2.4,11);
+  car.airVy=clamp(impact*.24+(isBike?.25:0),1.5,5.6);
   const sideV=Math.sign(car.speedR||vl||1)||1;
-  car.airPitch=0;car.airRoll=0;
-  car.airPitchVel=clamp((rand()-.5)*1.5+impact*(isBike?.10:.065),-2.0,2.0);
-  car.airRollVel=clamp(-sideV*impact*(isBike?.16:.11)+(rand()-.5)*1.4,-2.2,2.2);
-  car.yVel=0;car.jumpCooldown=0;car.terrainVy=impact*.4;car.y+=.05;
-  car.hitLaunch=true;
+  car.airPitch=0;car.airRoll=0;car.airRollVel=0;
+  car.airPitchVel=clamp((rand()-.5)*1.5+impact*(isBike?.07:.05),-2.0,2.0);
+  car.airRollVel=clamp(-sideV*impact*(isBike?.12:.08)+(rand()-.5)*1.4,-2.2,2.2);
+  car.yVel=car.airVy;car.y+=.04;
  }
  if(impact>1.5){
   stepImpact=Math.max(stepImpact,impact);
@@ -5867,14 +5836,14 @@ function stepVehicle(h,thr,brk,driftKey,steerIn){
    car.yawRate=mix(car.yawRate,targetYaw,clamp(.16+impact*.025,0,.5))*0.92;
    if(impact>.8)car.hitTimer=Math.max(car.hitTimer,.3);
    if(impact>2.2){car.shake=Math.min(.9,car.shake+Math.min(.45,impact*.035));car.bounceVel-=Math.min(.8,impact*.035);}
-   if(impact>4.6&&!car.airborne){
+   if(impact>4.8&&!car.airborne){
     car.airborne=true;car.airTime=0;car.airLaunchSpd=Math.hypot(car.vx,car.vz);
-    car.airVy=clamp(impact*.5,2.2,9.5);
+    car.airVy=clamp(impact*.22,1.6,5.2);
     const latN=nX*rx+nZ*rz;
     car.airPitch=0;car.airRoll=0;
-    car.airPitchVel=clamp((rand()-.5)*1.4+impact*.055,-2.0,2.0);
+    car.airPitchVel=clamp((rand()-.5)*1.4+impact*.045,-2.0,2.0);
     car.airRollVel=clamp((latN>=0?-1:1)*(.7+impact*.09)+(rand()-.5)*1.2,-2.2,2.2);
-    car.yVel=0;car.jumpCooldown=0;car.terrainVy=impact*.4;car.y+=.05;
+    car.yVel=car.airVy;car.y+=.04;
    }
    if(impact>5.5&&typeof playImpactSound==='function')playImpactSound(Math.min(impact,9));
   }
@@ -5968,7 +5937,7 @@ function updateVehicle(dt,time){
  // ---- aerial control: throttle/brake pitch the nose, steering rolls the body, drift + steer spins yaw ----
  if(car.airborne){
   // Modest, damped air authority: throttle pushes the nose down, brake pulls it up, steering banks the body.
-  // Rotation is clamped so long jumps and collision launches always stay recoverable for a safe touchdown.
+  // Rotation is clamped so long flights and collision launches always stay recoverable for a safe touchdown.
   const pitchCtrl=thrRaw-brkRaw;
   const maxAirPitch=isBike?.58:.48,maxAirRoll=isBike?.56:.42;
   car.airPitchVel=clamp(car.airPitchVel+(pitchCtrl*(isBike?2.6:2.1)-car.airPitchVel*2.4)*dt,-2.0,2.0);
@@ -6004,44 +5973,39 @@ function updateVehicle(dt,time){
  };
  const hFL=contactY(wheels[0]),hFR=contactY(wheels[1]),hRL=contactY(wheels[2]),hRR=contactY(wheels[3]);
  const avgH=(hFL+hFR+hRL+hRR)*.25;
- // ---- vertical dynamics: terrain-following spring on the ground, true ballistic flight in the air ----
- // While grounded the chassis follows the average contact plane with velocity feed-forward. When the road
- // crests/ramps faster than gravity can hold the car down, or the driver triggers a jump, the vehicle leaves
- // the ground and flies a ballistic arc with full pitch/roll rotation until the tyres touch down again.
+ // ---- vertical dynamics: sprung chassis riding on the terrain, true ballistic flight when unloaded ----
+ // The chassis is a sprung mass resting on the wheels rather than being glued to the ground mesh:
+ // the terrain can push it up through the suspension, never pull it down. When the road crests, a ramp ends
+ // or a ledge drops away faster than gravity can follow, the suspension extends, the tyres unload and the
+ // vehicle naturally follows a ballistic arc until its wheels touch the ground again. Landing speed is
+ // absorbed by the same spring/damper so the body settles on its suspension instead of snapping flat.
  if(car.prevAvgH===undefined){car.prevAvgH=avgH;car.terrainVy=0;}
  const rawTerrainVy=dt>1e-5?clamp((avgH-car.prevAvgH)/dt,-24,24):0;
- const prevRaw=car.rawTerrainVyPrev;
  car.prevAvgH=avgH;
- if(car.jumpCooldown>0)car.jumpCooldown=Math.max(0,car.jumpCooldown-dt);
- if(!car.airborne){
-  const spdVert=Math.hypot(car.vx,car.vz);
-  let wantLaunch=false,launchVy=0;
-  if(prevRaw!==undefined&&dt>0&&car.jumpCooldown<=0){
-   const drop=prevRaw-rawTerrainVy;
-   if(spdVert>8&&prevRaw>1.0&&drop>Math.max(1.3,spdVert*.042)){wantLaunch=true;launchVy=prevRaw*.96+.35;}
-   else if(spdVert>16&&prevRaw>2.2&&rawTerrainVy<prevRaw*.35){wantLaunch=true;launchVy=prevRaw*.9+.3;}
-  }
-  if(jumpQueued&&car.jumpCooldown<=0){
-   wantLaunch=true;launchVy=Math.max(launchVy,(isBike?7.6:6.7)+clamp(prevRaw||0,0,2.4)*.35);
-  }
-  if(wantLaunch){
-   car.airborne=true;car.airTime=0;
-   car.airVy=clamp(launchVy+Math.max(0,car.yVel)*.35,1.5,15);
-   car.airLaunchSpd=spdVert;car.airPitch=0;car.airRoll=0;
-   car.airPitchVel=isBike?-1.15:-.52;car.airRollVel=0;
-   car.yVel=0;car.terrainVy=rawTerrainVy;car.jumpCooldown=0;
-  }
- }
- jumpQueued=false;
+ car.terrainVy+=(rawTerrainVy-car.terrainVy)*Math.min(1,dt*20);
+ const terrainVy=car.terrainVy;
+ const SUSP_K=390;          // spring stiffness / mass (1/s²): firm sports suspension, ~2.5 cm static sag
+ const SUSP_C_COMP=21;      // compression damping / mass (1/s)
+ const SUSP_C_REBOUND=31;   // rebound damping / mass (1/s): stronger to settle landings without pogo bounce
+ const SUSP_COMP_MAX=.14;   // bump-stop travel: chassis may compress this far into the suspension
+ const SUSP_GAP_AIR=.085; // wheel droop limit before the chassis is considered airborne
+ const GRAVITY=9.81;
  let landBurst=0;
  if(car.airborne){
   car.airTime+=dt;
-  car.airVy-=9.81*dt;
+  car.airVy-=GRAVITY*dt;
+  car.airVy*=Math.exp(-dt*.03);
   car.y+=car.airVy*dt;
-  if(car.y<=avgH&&car.airVy<=0){
-   const impact=clamp(-car.airVy,0,22);
-   car.y=avgH;car.airborne=false;car.jumpCooldown=.34;car.airVy=0;car.yVel=0;
-   car.terrainVy=rawTerrainVy;car.prevAvgH=avgH;
+  car.yVel=car.airVy;
+  if(car.y<=avgH){
+   // touchdown: the tyres reach the terrain plane again. A rising aircraft can also be caught by a slope
+   const arrivalVy=car.airVy;
+   const impact=clamp(-arrivalVy,0,22);
+   const caughtRising=arrivalVy>0;
+   car.y=avgH;car.airborne=false;car.airVy=0;car.airTime=0;
+   // hand the arrival velocity to the suspension so the next frames compress and rebound naturally
+   car.yVel=caughtRising?0:arrivalVy;
+   car.terrainVy=terrainVy;car.prevAvgH=avgH;
    const wrap=Math.PI*2;
    const ap=((car.airPitch+Math.PI)%wrap+wrap)%wrap-Math.PI;
    const ar=((car.airRoll+Math.PI)%wrap+wrap)%wrap-Math.PI;
@@ -6050,20 +6014,43 @@ function updateVehicle(dt,time){
    car.roll=clamp(car.roll+ar,-.84,.84);
    car.airPitch=0;car.airRoll=0;car.airPitchVel=0;car.airRollVel=0;
    car.landImpact=impact;landBurst=impact;
-   car.bounceVel=clamp(car.bounceVel-impact*.14,-3.4,1.3);
-   car.shake=Math.min(1.2,car.shake+clamp(impact*.055,0,.55));
-   const scrub=clamp((impact-2)*.013,0,.30);
-   car.vx*=1-scrub;car.vz*=1-scrub;
-   if(isBike){car.leanVel+=(rand()-.5)*impact*.08;car.wheelieVel-=impact*.45;car.bikeSlide=Math.min(1,car.bikeSlide+impact*.05);}
+   if(impact>.4){
+    car.bounceVel=clamp(car.bounceVel-impact*.14,-3.4,1.3);
+    car.shake=Math.min(1.2,car.shake+clamp(impact*.055,0,.55));
+    const scrub=clamp((impact-2)*.013,0,.30);
+    car.vx*=1-scrub;car.vz*=1-scrub;
+    if(isBike){car.leanVel+=(rand()-.5)*impact*.08;car.wheelieVel-=impact*.45;car.bikeSlide=Math.min(1,car.bikeSlide+impact*.05);}
+   }
   }
- }else{
-  car.terrainVy+=(rawTerrainVy-car.terrainVy)*Math.min(1,dt*14);
-  car.yVel+=((avgH-car.y)*230-(car.yVel-car.terrainVy)*30)*dt;
-  car.y+=car.yVel*dt;
-  if(car.y<avgH-.13){car.y=avgH-.13;if(car.yVel<0)car.yVel=0;}
-  if(car.y>avgH+.13){car.y=avgH+.13;if(car.yVel>0)car.yVel=0;}
  }
- car.rawTerrainVyPrev=rawTerrainVy;
+ if(!car.airborne){
+  // integrate suspension contact in small substeps for stability at every frame rate
+  const vSteps=Math.max(1,Math.ceil(dt*180)),vh=dt/vSteps;
+  for(let i=0;i<vSteps;i++){
+   const minY=avgH-SUSP_COMP_MAX;
+   // bump stop limits how far the chassis can sink into the suspension (also guards teleports/map swaps)
+   if(car.y<minY){car.y=minY;if(car.yVel<terrainVy)car.yVel=terrainVy;}
+   const pen=avgH-car.y; // positive = suspension compressed against the terrain
+   if(pen>0){
+    let springK=SUSP_K;
+    if(pen>SUSP_COMP_MAX*.62){const over=pen-SUSP_COMP_MAX*.62;springK+=4800*over;} // progressive bump stop
+    const relVel=car.yVel-terrainVy;
+    // a wheel/spring can push the chassis upward but can never pull it down toward the ground
+    const springAcc=Math.max(0,pen*springK-relVel*(relVel<0?SUSP_C_COMP:SUSP_C_REBOUND));
+    car.yVel+=(springAcc-GRAVITY)*vh;
+   }else{
+    car.yVel-=GRAVITY*vh;
+   }
+   car.y+=car.yVel*vh;
+   if(car.y<minY){car.y=minY;if(car.yVel<terrainVy)car.yVel=terrainVy;}
+  }
+  // if the terrain has fallen away beyond suspension droop, the wheels are no longer touching it
+  if(car.y-avgH>SUSP_GAP_AIR){
+   car.airborne=true;car.airTime=0;car.airLaunchSpd=Math.hypot(car.vx,car.vz);
+   car.airVy=car.yVel;
+   car.airPitch=0;car.airRoll=0;car.airPitchVel=0;car.airRollVel=0;
+  }
+ }
  // terrain gradients along +forward / +right feed gravity, traction loss and the HUD next frame
  const cpC=Math.max(.45,cp0),crC=Math.max(.45,cr0);
  const rawSlopeF=((hFL+hFR)-(hRL+hRR))/(2*cpC*(WHEEL_FRONT_Z-WHEEL_REAR_Z));
@@ -6151,8 +6138,9 @@ function updateVehicle(dt,time){
  for(let wi=0;wi<wheels.length;wi++){
   const w=wheels[wi],h=wheelH[wi];
   if(car.airborne){
-   // wheels droop to full extension while flying
-   w.travelVel=(w.travelVel||0)+((-0.12-w.travel)*170-(w.travelVel||0)*24)*dt;
+   // wheels droop with the growing air gap, reaching full extension once well clear of the ground
+   const droopTarget=-clamp(car.y-avgH,0,.12);
+   w.travelVel=(w.travelVel||0)+((droopTarget-w.travel)*170-(w.travelVel||0)*24)*dt;
    w.travel=clamp(w.travel+(w.travelVel||0)*dt,-.22,.15);
    w.lastRel=undefined;w.contact=false;w.vib=w.travel;w.steer.position.y=w.restY+w.vib;
    continue;
@@ -6164,8 +6152,8 @@ function updateVehicle(dt,time){
   w.travel=clamp(w.travel+(w.travelVel||0)*dt,-.22,.15);
   // rising/falling contact relative to the chassis plane → bump/kerb impulse
   const rel=h-avgH;
-  let jump=0;
-  if(w.lastRel!==undefined)jump=rel-w.lastRel;
+  let relStep=0;
+  if(w.lastRel!==undefined)relStep=rel-w.lastRel;
   w.lastRel=rel;
   // deterministic micro-relief that travels under the tyre as the car moves
   w.phase=(w.phase||0)+spd*dt;
@@ -6189,7 +6177,7 @@ function updateVehicle(dt,time){
   const vis=clamp(w.travel+bumpVis+judder,-.22,.15);
   w.vib=vis;w.contact=Math.abs(planeOff-w.travel)<.10;
   w.steer.position.y=w.restY+vis;
-  const hit=Math.max(0,jump*1.25)+jointHit*.02;
+  const hit=Math.max(0,relStep*1.25)+jointHit*.02;
   if(hit>impactStrength)impactStrength=hit;
  }
  // suspension bottom-out / landing while the sprung body is still catching up with a rise
@@ -6238,8 +6226,10 @@ function updateVehicle(dt,time){
  car.shake=Math.max(car.shake,engShake+clamp(car.wheelSlip||0,0,1)*.075+(car.longSlip>.25?.035:0));
  [car.bounce,car.bounceVel]=springStep(car.bounce,car.bounceVel,0,132,14,dt);
  car.bounce=clamp(car.bounce,-.10,.10);
- // contact shadow softens as the body lifts on its springs and lies flat on the slope
- contactShadowMat.opacity=clamp(.82+car.bounce*2.2,.55,.98);
+ // contact shadow stays on the terrain plane as the sprung chassis heaves, and fades while airborne
+ const airGap=car.airborne?Math.max(0,car.y-avgH):0;
+ contactShadowTilt.position.y=car.airborne?-Math.min(7,airGap):clamp(avgH-car.y,-.10,SUSP_COMP_MAX);
+ contactShadowMat.opacity=clamp((.82+car.bounce*2.2)*(car.airborne?clamp(1-airGap*.28,.12,1):1),.10,.98);
  // glowing brake discs when the brakes are worked hard
  if(brakeMat.emissive)brakeMat.emissiveIntensity=clamp(((car.brakeTemp||0)-.12)*2.8,0,2.3);
  contactShadowTilt.rotation.x=totalPitch;contactShadowTilt.rotation.z=totalRoll;
@@ -6259,7 +6249,9 @@ function updateVehicle(dt,time){
  bikeRoot.visible=isBike;tiltGroup.visible=!isBike;wheelRoot.visible=!isBike;
  if(isBike){
   const wheelieLift=Math.max(0,car.wheelie)*.72;
-  bikeRoot.position.set(vibX*.55,wheelieLift+clamp(car.bounce*.6,-.03,.03)+vibY*.55,vibZ*.55);
+  // the bike is one visual body: lift it by the live suspension compression so its tyres stay planted on the ground
+  const bikeGroundLift=car.airborne?0:clamp(avgH-car.y,0,SUSP_COMP_MAX+.02);
+  bikeRoot.position.set(vibX*.55,bikeGroundLift+wheelieLift+clamp(car.bounce*.6,-.03,.03)+vibY*.55,vibZ*.55);
   bikeRoot.rotation.x=totalPitch-clamp(car.wheelie,-.16,.72)+car.pitchDyn*.55+Math.sin(time*97.3)*car.vibAmp*.7;
   bikeRoot.rotation.z=totalRoll+car.rollDyn*.25;
   bikeLean.rotation.z=-car.lean+car.wheelieWobble+car.rollDyn*.35;
@@ -6762,6 +6754,6 @@ applyMapAtmosphere('island');
 syncNightBtn();
 showToast('استمتع بالطريق، لا يوجد أحد غيرك هنا.',3600);
 syncVehicleUI();
-window.__game={scene,camera,renderer,postFX,car,cam,carReflection,snapCamera,resetCameraView,carRoot,wheels,wheelRoot,tiltGroup,contactShadowTilt,bikeRoot,bikeLean,bikeWheels,colliders,ROAD_SAMPLES,palmSpots,treeSpots,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,BIKE_VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA}),setFXEnabled,isFXEnabled:()=>fxEnabled,setNight,toggleNight,getNight:()=>nightApplied,getNightTarget:()=>nightTarget,toggleVehicle,getVehicleMode:()=>vehicleMode,queueJump:()=>{jumpQueued=true;},getJumpQueued:()=>jumpQueued};
+window.__game={scene,camera,renderer,postFX,car,cam,carReflection,snapCamera,resetCameraView,carRoot,wheels,wheelRoot,tiltGroup,contactShadowTilt,bikeRoot,bikeLean,bikeWheels,colliders,ROAD_SAMPLES,palmSpots,treeSpots,surfaceInfo,groundHeight,roadQuery,riverInfo,setPaused,resetCar,updateCamera,DT,input,keys,VEH,BIKE_VEH,updateVehicle,updateHUD,stepVehicle,surfaceGrip,updateParticles,updateAudio,updateWorld,getAudio:()=>audio,getAudioCtx:()=>audioCtx,playImpactSound,switchMap,islandRoot,getActiveMap:()=>({id:activeMapId,la:LA}),setFXEnabled,isFXEnabled:()=>fxEnabled,setNight,toggleNight,getNight:()=>nightApplied,getNightTarget:()=>nightTarget,toggleVehicle,getVehicleMode:()=>vehicleMode};
 animate();
 if(new URLSearchParams(location.search).get('map')==='la')setTimeout(()=>switchMap('la'),120);
