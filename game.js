@@ -271,6 +271,50 @@ const DETAIL_N={};
  mk('leather',Q,2.4,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileFbm(u,v,30,12.1,2)*.5+Math.pow(1-Math.abs(tileNoise(u,v,19,5.7)-.5)*2,2)*.5;});
  mk('rubber',Q,2.2,(x,y,w,h)=>{const [u,v]=uv(x,y,w,h);return tileNoise(u,v,28,8.8)*.55+Math.abs(Math.sin(v*Math.PI*18))* .3+tileHash(x,y,w,3.3)*.15;});
 }
+// ===== High-poly organic geometry library =====
+// Displaced icospheres with smooth radial normals so canopies, bushes and boulders read as dense
+// sculpted meshes rather than faceted low-poly spheres. Desktop doubles the subdivision; every
+// instance shares these cached geometries, so extra detail costs vertices only — no extra draw calls.
+const TREE_HQ=!isMobile;
+function organicIco(detail,amp,seed,squash=1){
+ const geo=new THREE.IcosahedronGeometry(1,detail);
+ const pos=geo.attributes.position,nrm=geo.attributes.normal;
+ for(let i=0;i<pos.count;i++){
+  const x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i),l=Math.hypot(x,y,z)||1;
+  const ux=x/l,uy=y/l,uz=z/l;
+  const n=Math.sin(ux*2.7+uy*3.3+uz*2.1+seed)*.5
+         +Math.sin(uy*4.9-uz*3.7+ux*2.6+seed*1.7)*.3
+         +Math.sin(uz*6.1+ux*4.3-uy*3.9+seed*2.3)*.2;
+  const s=1+n*amp;
+  pos.setXYZ(i,ux*s,uy*s*squash,uz*s);
+  nrm.setXYZ(i,ux,uy,uz);
+ }
+ geo.computeBoundingSphere();
+ return geo;
+}
+// Two dense hero shapes + two lighter shapes: crowns mix them so silhouettes stay round while
+// keeping total triangle cost moderate on the island's hundreds of trees.
+const CANOPY_GEOS=Array.from({length:4},(_,i)=>organicIco(TREE_HQ&&i<2?2:1,.17,i*1.9+1.1));
+const ROCK_GEOS=[
+ organicIco(TREE_HQ?1:0,.30,4.2,.80),
+ organicIco(TREE_HQ?1:0,.34,9.6,.68),
+ organicIco(TREE_HQ?1:0,.28,13.4,.84)
+];
+// Sculpted pine bough tiers: conical skirts with irregular lobed rims and a slight droop so each
+// layer reads as layered branches instead of a stack of smooth cones.
+const PINE_TIERS=Array.from({length:3},(_,i)=>{
+ const seg=TREE_HQ?16:10,rings=TREE_HQ?4:2,seed=i*2.3+1.7;
+ const geo=new THREE.ConeGeometry(1,1,seg,rings);
+ const pos=geo.attributes.position;
+ for(let k=0;k<pos.count;k++){
+  const x=pos.getX(k),y=pos.getY(k),z=pos.getZ(k),t=clamp(y+.5,0,1),a=Math.atan2(z,x);
+  const wob=1+(Math.sin(a*3+seed)*.15+Math.sin(a*5-seed*1.7)*.08)*(1-t*.22);
+  const droop=-Math.pow(1-t,2.2)*.15;
+  pos.setXYZ(k,x*wob,y+droop,z*wob);
+ }
+ geo.computeVertexNormals();geo.computeBoundingSphere();
+ return geo;
+});
 // Builds a non-colour roughness map from a 0..1 value function.
 function roughTexFromFn(w,h,valFn){
  const c=document.createElement('canvas');c.width=w;c.height=h;const ctx=c.getContext('2d'),img=ctx.createImageData(w,h);
@@ -944,7 +988,7 @@ const palmTrunkMat=new THREE.MeshStandardMaterial({map:palmTrunkTex,normalMap:DE
 palmTrunkMat.name='palm-trunk';
 const coconutMat=new THREE.MeshStandardMaterial({color:0x5a4527,roughness:.85});
 function palmTrunkGeo(height,lean){
- const SEG=10,RAD=7,pos=[],uv=[],idx=[];
+ const SEG=isMobile?11:16,RAD=isMobile?7:10,pos=[],uv=[],idx=[];
  for(let i=0;i<=SEG;i++){
   const t=i/SEG,cx=lean*Math.pow(t,1.85),y=height*t,r=.35*(1-.4*t)+.12*Math.pow(1-t,3.5);
   for(let j=0;j<=RAD;j++){const a=j/RAD*Math.PI*2;pos.push(cx+Math.cos(a)*r,y,Math.sin(a)*r);uv.push(j/RAD,t*height*.55);}
@@ -953,13 +997,16 @@ function palmTrunkGeo(height,lean){
  const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));geo.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));geo.setIndex(idx);geo.computeVertexNormals();return geo;
 }
 const palmFrondGeo=(()=>{
- const L=4.7,W=1.55,geo=new THREE.PlaneGeometry(L,W,6,1);
+ const L=4.7,W=1.55,segL=isMobile?6:9,segW=2;
+ const geo=new THREE.PlaneGeometry(L,W,segL,segW);
  const pos=geo.attributes.position;
  for(let i=0;i<pos.count;i++){
   const t=(pos.getX(i)+L/2)/L,across=pos.getY(i)/(W/2);
   const taper=.28+.72*Math.sin(Math.PI*Math.min(1,t*.9+.08));
-  const lift=.62*Math.sin(t*2.05)-2.15*t*t+Math.abs(across)*.16*taper;
-  pos.setXYZ(i,Math.max(0,pos.getX(i)+L/2),lift,across*W/2*taper);
+  // V-folded midrib, gently twisted edges and a drooping tip make each frond read as real foliage
+  const lift=.62*Math.sin(t*2.05)-2.15*t*t+Math.abs(across)*.16*taper-Math.abs(across)*.10*taper;
+  const twist=across*.10*t;
+  pos.setXYZ(i,Math.max(0,pos.getX(i)+L/2),lift+twist,across*W/2*taper);
  }
  geo.computeVertexNormals();return geo;
 })();
@@ -2502,8 +2549,8 @@ for(const col of CITY.cols)for(const row of CITY.rows){
 }
 
 // ===== Rocks, boulders & riverbank reeds =====
-const rockGeos=[new THREE.IcosahedronGeometry(1,0),new THREE.DodecahedronGeometry(1,0),new THREE.IcosahedronGeometry(1,1)];
-const rockMats=[0x7d7565,0x6a6354,0x88806e,0x5b5549,0x716b5c].map((c,i)=>{const m=new THREE.MeshStandardMaterial({color:c,roughness:.97,metalness:0,flatShading:true,envMapIntensity:.2});m.name='rock-'+i;return m;});
+const rockGeos=ROCK_GEOS;
+const rockMats=[0x7d7565,0x6a6354,0x88806e,0x5b5549,0x716b5c].map((c,i)=>{const m=new THREE.MeshStandardMaterial({color:c,roughness:.97,metalness:0,envMapIntensity:.2});m.name='rock-'+i;return m;});
 function addRock(x,y,z,sx,sy,sz,matIdx=0,geoIdx=0,rotY=rand()*Math.PI*2){
  const m=new THREE.Mesh(rockGeos[geoIdx%rockGeos.length],rockMats[matIdx%rockMats.length]);
  m.position.set(x,y+sy*.35,z);m.rotation.set((rand()-.5)*.3,rotY,(rand()-.5)*.3);m.scale.set(sx,sy,sz);
@@ -2575,22 +2622,27 @@ function addBroadleaf(x,z,scale=1,opts={}){
  const y=groundHeight(x,z)-.15;
  const g=new THREE.Group();g.position.set(x,y,z);g.rotation.y=rand()*Math.PI*2;staticRoot.add(g);
  const H=(4.6+rand()*2.4)*scale,tr=(.34+rand()*.14)*scale;
- const trunk=meshCyl(g,tr*.72,tr*1.12,H,8,opts.gray?barkGrayMat:barkMat,0,H/2,0);
- // a couple of angled branches
- for(let i=0;i<3;i++){
-  const br=meshCyl(g,tr*.28,tr*.5,H*.55,7,barkMat,0,0,0);br.castShadow=true;
-  const a=i/3*Math.PI*2+rand();const tilt=.55+rand()*.3;
-  br.position.set(Math.cos(a)*H*.18,H*.62+rand()*.5,Math.sin(a)*H*.18);br.rotation.set(Math.sin(a)*tilt,0,-Math.cos(a)*tilt);
+ // flared root collar + tapered high-poly trunk
+ meshCyl(g,tr*.66,tr*1.46,H*.16,TREE_HQ?12:9,opts.gray?barkGrayMat:barkMat,0,H*.08,0);
+ meshCyl(g,tr*.68,tr*1.06,H,TREE_HQ?14:9,opts.gray?barkGrayMat:barkMat,0,H/2,0);
+ // main boughs sweep out under the crown so the canopy has visible structure
+ for(let i=0;i<4;i++){
+  const br=meshCyl(g,tr*.24,tr*.48,H*.54,TREE_HQ?9:7,barkMat,0,0,0);br.castShadow=true;
+  const a=i/4*Math.PI*2+rand();const tilt=.55+rand()*.32;
+  br.position.set(Math.cos(a)*H*.16,H*(.52+rand()*.1),Math.sin(a)*H*.16);br.rotation.set(Math.sin(a)*tilt,0,-Math.cos(a)*tilt);
  }
- const mat=leafMats[Math.floor(rand()*leafMats.length)],mat2=leafMats[Math.floor(rand()*leafMats.length)];
- const blobs=5+Math.floor(rand()*3);
+ const mat=leafMats[Math.floor(rand()*leafMats.length)],mat2=leafMats[Math.floor(rand()*leafMats.length)],mat3=leafMats[Math.floor(rand()*leafMats.length)];
+ // High-poly crown: 7–9 displaced icosphere clusters arranged in a flattened ovoid,
+ // mixing three foliage tones so light catches the upper boughs and the underside stays deep
+ const blobs=6+Math.floor(rand()*2);
  for(let i=0;i<blobs;i++){
-  const a=i/blobs*Math.PI*2+rand()*.5,rr=i===0?0:(H*.24+rand()*H*.2);
-  const r=(i===0?H*.36:H*(.24+rand()*.13));
-  const geo=new THREE.IcosahedronGeometry(r,1);
-  const b=new THREE.Mesh(geo,i%3===0?mat2:mat);
-  b.position.set(Math.cos(a)*rr,H*(.86+rand()*.28)+(i===0?H*.12:0),Math.sin(a)*rr);
-  b.scale.set(1, .82+rand()*.3, 1);
+  const phi=Math.acos(1-2*(i+.5)/blobs),theta=i*2.399963+rand()*.6;
+  const rr=i===0?0:H*(.24+rand()*.18);
+  const r=(i===0?H*.36:H*(.20+rand()*.13))*(.9+rand()*.25);
+  const geo=CANOPY_GEOS[(i+Math.floor(rand()*4))%CANOPY_GEOS.length];
+  const b=new THREE.Mesh(geo,i%3===0?mat2:(i%3===1?mat:mat3));
+  b.position.set(Math.sin(phi)*Math.cos(theta)*rr,H*(.92+Math.cos(phi)*.2)+(i===0?H*.12:0),Math.sin(phi)*Math.sin(theta)*rr);
+  b.scale.set(r,r*(.80+rand()*.26),r);b.rotation.set(rand()*.4,rand()*Math.PI*2,rand()*.4);
   b.castShadow=true;b.receiveShadow=true;g.add(b);
  }
  addColliderCircle(x,z,tr+0.32);
@@ -2601,15 +2653,28 @@ function addPine(x,z,scale=1){
  const y=groundHeight(x,z)-.15;
  const g=new THREE.Group();g.position.set(x,y,z);g.rotation.y=rand()*Math.PI*2;staticRoot.add(g);
  const H=(8.5+rand()*4)*scale,tr=.32*scale;
- meshCyl(g,tr*.6,tr*1.1,H*.45,8,barkMat,0,H*.225,0);
+ // flared base, tall tapered trunk showing through the lower boughs
+ meshCyl(g,tr*.58,tr*1.45,H*.14,TREE_HQ?12:9,barkMat,0,H*.07,0);
+ meshCyl(g,tr*.46,tr*.9,H*.82,TREE_HQ?14:9,barkMat,0,H*.41,0);
+ // a few bare deadwood stubs low on the trunk
+ for(let i=0;i<2;i++){
+  const stub=meshCyl(g,tr*.16,tr*.3,H*.16,7,barkMat,0,0,0);stub.castShadow=true;
+  const a=rand()*Math.PI*2;stub.position.set(Math.cos(a)*tr*1.1,H*(.16+rand()*.1),Math.sin(a)*tr*1.1);
+  stub.rotation.set(Math.sin(a)*1.15,0,-Math.cos(a)*1.15);
+ }
  const mat=leafDarkMats[Math.floor(rand()*leafDarkMats.length)],mat2=leafMats[Math.floor(rand()*leafMats.length)];
- const tiers=4;
+ const tiers=TREE_HQ?6:4;
  for(let i=0;i<tiers;i++){
-  const t=i/(tiers-1),r=(1.95-i*.36)*scale*(0.92+rand()*.16),h=(2.9-i*.3)*scale;
-  const cone=new THREE.Mesh(new THREE.ConeGeometry(r,h,9,1),i%2===0?mat:mat2);
-  cone.position.set((rand()-.5)*.3,H*(.24+.6*t)+h*.38,(rand()-.5)*.3);cone.rotation.y=rand()*Math.PI;
+  const t=i/(tiers-1),r=(2.05-i*.42)*scale*(0.9+rand()*.2),h=(2.9-i*.36)*scale;
+  const cone=new THREE.Mesh(PINE_TIERS[i%PINE_TIERS.length],i%2===0?mat:mat2);
+  cone.position.set((rand()-.5)*.3,H*(.26+.6*t)+h*.36,(rand()-.5)*.3);
+  cone.rotation.set((rand()-.5)*.06,rand()*Math.PI,(rand()-.5)*.06);
+  cone.scale.set(r,h,r);
   cone.castShadow=true;cone.receiveShadow=true;g.add(cone);
  }
+ // slim leader tip
+ const tip=new THREE.Mesh(PINE_TIERS[0],mat);tip.scale.set(.46*scale,1.35*scale,.46*scale);
+ tip.position.y=H*.99;tip.castShadow=true;g.add(tip);
  addColliderCircle(x,z,tr+.3);
  treeSpots.push({x,z,r:1.1});
  return g;
@@ -2618,11 +2683,15 @@ function addCypress(x,z,scale=1){
  const y=groundHeight(x,z)-.1;
  const g=new THREE.Group();g.position.set(x,y,z);g.rotation.y=rand()*Math.PI*2;staticRoot.add(g);
  const H=(7.5+rand()*3.6)*scale;
- meshCyl(g,.14,.24,1.3,7,barkMat,0,.65,0);
- const mat=leafDarkMats[Math.floor(rand()*leafDarkMats.length)];
- const body=new THREE.Mesh(new THREE.ConeGeometry(1.0*scale,H,10,3),mat);
- body.position.y=1.1+H/2;body.castShadow=true;body.receiveShadow=true;g.add(body);
- const cap=meshSph(g,1.0*scale,10,mat,0,1.1+H*.42,0);cap.scale.set(1,3.0,1);
+ meshCyl(g,.13,.27,1.5,10,barkMat,0,.75,0);
+ const mat=leafDarkMats[Math.floor(rand()*leafDarkMats.length)],mat2=leafMats[Math.floor(rand()*leafMats.length)];
+ // three stacked sculpted lobes form the classic flame silhouette without hard cone facets
+ const low=new THREE.Mesh(CANOPY_GEOS[1],mat);
+ low.scale.set(.94*scale,H*.42,.94*scale);low.position.y=1.1+H*.32;low.castShadow=true;low.receiveShadow=true;g.add(low);
+ const mid=new THREE.Mesh(CANOPY_GEOS[2],mat);
+ mid.scale.set(.72*scale,H*.36,.72*scale);mid.position.set((rand()-.5)*.18,1.1+H*.60,(rand()-.5)*.18);mid.castShadow=true;mid.receiveShadow=true;g.add(mid);
+ const top=new THREE.Mesh(CANOPY_GEOS[0],mat2);
+ top.scale.set(.44*scale,H*.28,.44*scale);top.position.set((rand()-.5)*.14,1.1+H*.80,(rand()-.5)*.14);top.castShadow=true;top.receiveShadow=true;g.add(top);
  addColliderCircle(x,z,.4);
  treeSpots.push({x,z,r:.8});
  return g;
@@ -2630,16 +2699,16 @@ function addCypress(x,z,scale=1){
 function addBush(x,z,s=1){
  const y=groundHeight(x,z);
  const g=new THREE.Group();g.position.set(x,y,z);g.rotation.y=rand()*Math.PI*2;staticRoot.add(g);
- const n=2+Math.floor(rand()*2);
+ const n=3+Math.floor(rand()*2);
  for(let i=0;i<n;i++){
-  const r=(.5+rand()*.55)*s;
-  const geo=new THREE.IcosahedronGeometry(r,1);
-  const b=new THREE.Mesh(geo,leafMats[Math.floor(rand()*leafMats.length)]);
-  b.position.set((rand()-.5)*r*1.6,r*.55,(rand()-.5)*r*1.6);b.scale.set(1.1,.78+rand()*.2,1.05);
+  const r=(.45+rand()*.5)*s;
+  const b=new THREE.Mesh(CANOPY_GEOS[Math.floor(rand()*CANOPY_GEOS.length)],leafMats[Math.floor(rand()*leafMats.length)]);
+  b.position.set((rand()-.5)*r*1.7,r*.52,(rand()-.5)*r*1.7);b.scale.set(r*1.12,r*(.78+rand()*.2),r*1.05);
+  b.rotation.y=rand()*Math.PI*2;
   b.castShadow=true;b.receiveShadow=true;g.add(b);
  }
  // occasional wildflowers
- if(rand()<.22){for(let i=0;i<4;i++){const f=meshSph(g,.09,6,flowerMats[Math.floor(rand()*flowerMats.length)],(rand()-.5)*1.3,.75+rand()*.3,(rand()-.5)*1.3);f.castShadow=false;}}
+ if(rand()<.26){for(let i=0;i<5;i++){const f=meshSph(g,.085,8,flowerMats[Math.floor(rand()*flowerMats.length)],(rand()-.5)*1.4,.72+rand()*.34,(rand()-.5)*1.4);f.castShadow=false;}}
  return g;
 }
 function canPlaceTree(x,z,pad=3.2){
